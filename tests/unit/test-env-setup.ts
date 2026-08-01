@@ -8,3 +8,4 @@ process.env.VERIFY_TOKEN = 'test_verify_token';
 process.env.RESTAURANT_NAME = 'Test Restaurant';
 process.env.MENU_LINK = 'https://example.com/menu';
 process.env.CORS_ORIGINS = 'http://localhost:3000';
+process.env.ADMIN_API_KEY = 'test_admin_api_key_with_at_least_32_characters';

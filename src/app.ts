@@ -7,6 +7,7 @@ import { corsPlugin } from './plugins/cors.plugin';
 import { sanitizePlugin } from './plugins/sanitize.plugin';
 import { requestLoggerPlugin } from './plugins/request-logger.plugin';
 import { errorHandlerPlugin } from './plugins/error-handler.plugin';
+import { apiKeyAuthPlugin } from './plugins/api-key-auth.plugin';
 import { webhooksRoutes } from './modules/webhooks/webhooks.routes';
 import { menuRoutes } from './modules/menu/menu.routes';
 import { ordersRoutes } from './modules/orders/orders.routes';
@@ -47,6 +48,7 @@ export function buildApp(): FastifyInstance {
   app.register(corsPlugin);
   app.register(sanitizePlugin);
   app.register(requestLoggerPlugin);
+  app.register(apiKeyAuthPlugin);
 
   app.register(webhooksRoutes);
   app.register(menuRoutes);

@@ -38,6 +38,7 @@ Ver `.env.example`. Todas se validan con Zod al arrancar (`src/config/env.ts`); 
 | `MENU_LINK` | URL publica del menu |
 | `CORS_ORIGINS` | Origenes permitidos, separados por coma |
 | `NODE_ENV` | `development` \| `production` \| `test` |
+| `ADMIN_API_KEY` | Minimo 32 caracteres. Requerida en el header `X-API-Key` de las rutas administrativas |
 
 ## Arquitectura
 
@@ -51,8 +52,8 @@ src/
     menu/           CRUD de items del menu
     whatsapp/       cliente HTTP hacia Graph API (envio de mensajes)
     users/          repositorio de usuarios (upsert al iniciar conversacion)
-  plugins/      error-handler, cors, sanitize, request-logger (todos usan fastify-plugin
-                para romper la encapsulacion de Fastify y aplicarse a nivel global)
+  plugins/      error-handler, cors, sanitize, request-logger, api-key-auth (todos usan
+                fastify-plugin para romper la encapsulacion de Fastify y aplicarse a nivel global)
   shared/       AppError, ApiResponse, order-parser (fuzzy matching), phone-validator
   app.ts        arma la instancia de Fastify y registra plugins/rutas
   server.ts     entry point, maneja SIGTERM/SIGINT
@@ -92,6 +93,11 @@ El pedido pendiente (`pendingOrder`) no se persiste en una columna aparte: al en
 - CORS restringido a `CORS_ORIGINS`.
 - Sanitizacion de strings del body (trim, remocion de bytes nulos) antes de validar.
 - Errores nunca exponen stack traces al cliente en `NODE_ENV=production`.
+- Rutas administrativas protegidas con API key (`src/plugins/api-key-auth.plugin.ts`): requieren
+  el header `X-API-Key` con el valor de `ADMIN_API_KEY`, comparado con `crypto.timingSafeEqual`.
+  Rutas protegidas: `GET /api/orders`, `GET /api/orders/:id`, `PATCH /api/orders/:id/status`,
+  `POST /api/menu`, `PATCH /api/menu/:id`. `GET /api/menu`, `/webhooks/meta` y `/health` siguen
+  siendo publicas. Sin el header (o con uno incorrecto) responde `401 UNAUTHORIZED`.
 
 ## Deployment
 

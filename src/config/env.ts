@@ -14,6 +14,7 @@ const envSchema = z.object({
   RESTAURANT_NAME: z.string().min(1, 'RESTAURANT_NAME is required'),
   MENU_LINK: z.string().url('MENU_LINK must be a valid URL'),
   CORS_ORIGINS: z.string().default('http://localhost:3000'),
+  ADMIN_API_KEY: z.string().min(32, 'ADMIN_API_KEY must be at least 32 characters'),
 });
 
 const parsed = envSchema.safeParse(process.env);
