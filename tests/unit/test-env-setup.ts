@@ -1,0 +1,10 @@
+process.env.PORT = '3000';
+process.env.NODE_ENV = 'test';
+process.env.DATABASE_URL = 'postgresql://test:test@localhost:5432/test';
+process.env.META_ACCESS_TOKEN = 'test_token';
+process.env.META_APP_SECRET = 'test_secret';
+process.env.PHONE_NUMBER_ID = 'test_phone_id';
+process.env.VERIFY_TOKEN = 'test_verify_token';
+process.env.RESTAURANT_NAME = 'Test Restaurant';
+process.env.MENU_LINK = 'https://example.com/menu';
+process.env.CORS_ORIGINS = 'http://localhost:3000';

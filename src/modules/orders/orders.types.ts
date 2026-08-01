@@ -1,0 +1,57 @@
+export type OrderStatus = 'pending' | 'processing' | 'completed' | 'cancelled';
+
+export const ORDER_STATUS_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
+  pending: ['processing', 'cancelled'],
+  processing: ['completed', 'cancelled'],
+  completed: [],
+  cancelled: [],
+};
+
+export interface OrderItem {
+  menu_item_id: number;
+  name: string;
+  quantity: number;
+  unit_price: number;
+}
+
+export interface Order {
+  id: number;
+  phone_number: string;
+  items: OrderItem[];
+  total: number;
+  status: OrderStatus;
+  notes: string | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface OrderLog {
+  id: number;
+  order_id: number;
+  status_change: string;
+  changed_at: Date;
+  notes: string | null;
+}
+
+export interface CreateOrderInput {
+  phone_number: string;
+  items: OrderItem[];
+  total: number;
+  notes?: string;
+}
+
+export interface UpdateOrderStatusInput {
+  status: OrderStatus;
+  notes?: string;
+}
+
+export interface ListOrdersQuery {
+  status?: OrderStatus;
+  phone_number?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface OrderWithLogs extends Order {
+  logs: OrderLog[];
+}

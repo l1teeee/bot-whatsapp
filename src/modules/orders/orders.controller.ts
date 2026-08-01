@@ -1,0 +1,78 @@
+import type { FastifyRequest, FastifyReply } from 'fastify';
+import { z } from 'zod';
+import { apiSuccess } from '../../shared/types/api-response';
+import { AppError } from '../../shared/errors/app-error';
+import { sendTextMessage } from '../whatsapp/whatsapp.client';
+import { listOrders, getOrderWithLogs, updateOrderStatus } from './orders.service';
+
+const listQuerySchema = z.object({
+  status: z.enum(['pending', 'processing', 'completed', 'cancelled']).optional(),
+  phone_number: z.string().optional(),
+  limit: z.coerce.number().int().positive().max(100).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+});
+
+const getByIdParamsSchema = z.object({
+  id: z.coerce.number().int().positive(),
+});
+
+const patchStatusParamsSchema = z.object({
+  id: z.coerce.number().int().positive(),
+});
+
+const patchStatusBodySchema = z.object({
+  status: z.enum(['processing', 'completed', 'cancelled']),
+  notes: z.string().optional(),
+});
+
+export async function list(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  const parsed = listQuerySchema.safeParse(request.query);
+  if (!parsed.success) {
+    throw AppError.validation(parsed.error.message);
+  }
+
+  const { orders, total } = await listOrders(parsed.data);
+
+  reply.send(
+    apiSuccess({
+      orders,
+      total,
+      limit: parsed.data.limit ?? 20,
+      offset: parsed.data.offset ?? 0,
+    })
+  );
+}
+
+export async function getById(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  const parsed = getByIdParamsSchema.safeParse(request.params);
+  if (!parsed.success) {
+    throw AppError.validation(parsed.error.message);
+  }
+
+  const order = await getOrderWithLogs(parsed.data.id);
+  if (!order) {
+    throw AppError.notFound(`Order with id ${parsed.data.id} not found`);
+  }
+
+  reply.send(apiSuccess(order));
+}
+
+export async function patchStatus(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  const paramsResult = patchStatusParamsSchema.safeParse(request.params);
+  if (!paramsResult.success) {
+    throw AppError.validation(paramsResult.error.message);
+  }
+
+  const bodyResult = patchStatusBodySchema.safeParse(request.body);
+  if (!bodyResult.success) {
+    throw AppError.validation(bodyResult.error.message);
+  }
+
+  const order = await updateOrderStatus(paramsResult.data.id, bodyResult.data);
+
+  sendTextMessage(order.phone_number, `Tu pedido #${order.id} ahora esta: ${order.status}`).catch(
+    (err) => request.log.error(err)
+  );
+
+  reply.send(apiSuccess(order));
+}

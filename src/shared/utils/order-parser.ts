@@ -1,0 +1,133 @@
+import type { MenuItem } from '../../modules/menu/menu.types';
+
+export interface ParsedItem {
+  menuItem: MenuItem;
+  quantity: number;
+}
+
+const DEFAULT_MATCH_THRESHOLD = 0.6;
+
+const SPANISH_NUMBER_WORDS: Record<string, number> = {
+  un: 1,
+  uno: 1,
+  una: 1,
+  dos: 2,
+  tres: 3,
+  cuatro: 4,
+  cinco: 5,
+  seis: 6,
+  siete: 7,
+  ocho: 8,
+  nueve: 9,
+  diez: 10,
+};
+
+function normalize(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function levenshteinDistance(a: string, b: string): number {
+  const matrix: number[][] = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
+
+  for (let i = 0; i <= a.length; i += 1) matrix[i]![0] = i;
+  for (let j = 0; j <= b.length; j += 1) matrix[0]![j] = j;
+
+  for (let i = 1; i <= a.length; i += 1) {
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      matrix[i]![j] = Math.min(
+        matrix[i - 1]![j]! + 1,
+        matrix[i]![j - 1]! + 1,
+        matrix[i - 1]![j - 1]! + cost,
+      );
+    }
+  }
+
+  return matrix[a.length]![b.length]!;
+}
+
+function similarityRatio(a: string, b: string): number {
+  if (a.length === 0 && b.length === 0) return 1;
+  const distance = levenshteinDistance(a, b);
+  const maxLength = Math.max(a.length, b.length);
+  return 1 - distance / maxLength;
+}
+
+function findBestMatch(candidate: string, menuItems: MenuItem[]): { item: MenuItem; score: number } | null {
+  const normalizedCandidate = normalize(candidate);
+  if (!normalizedCandidate) return null;
+
+  let best: { item: MenuItem; score: number } | null = null;
+
+  for (const item of menuItems) {
+    const normalizedName = normalize(item.name);
+    const containsBonus = normalizedName.includes(normalizedCandidate) || normalizedCandidate.includes(normalizedName) ? 0.15 : 0;
+    const score = Math.min(1, similarityRatio(normalizedCandidate, normalizedName) + containsBonus);
+
+    if (!best || score > best.score) {
+      best = { item, score };
+    }
+  }
+
+  return best;
+}
+
+function extractQuantityAndName(segment: string): { quantity: number; name: string } {
+  const trimmed = segment.trim();
+  const digitMatch = trimmed.match(/^(\d+)\s*x?\s*(.+)$/i);
+  if (digitMatch && digitMatch[1] && digitMatch[2]) {
+    return { quantity: parseInt(digitMatch[1], 10), name: digitMatch[2] };
+  }
+
+  const words = trimmed.split(/\s+/);
+  const firstWord = normalize(words[0] ?? '');
+  if (firstWord in SPANISH_NUMBER_WORDS) {
+    return { quantity: SPANISH_NUMBER_WORDS[firstWord]!, name: words.slice(1).join(' ') };
+  }
+
+  return { quantity: 1, name: trimmed };
+}
+
+export function parseOrderText(
+  text: string,
+  menuItems: MenuItem[],
+  threshold: number = DEFAULT_MATCH_THRESHOLD,
+): ParsedItem[] | null {
+  if (!text.trim() || menuItems.length === 0) return null;
+
+  const segments = text
+    .split(/,|\n|(?:\by\b)|\+/i)
+    .map((segment) => segment.trim())
+    .filter((segment) => segment.length > 0);
+
+  if (segments.length === 0) return null;
+
+  const matchedByItemId = new Map<number, ParsedItem>();
+  let confidentMatchCount = 0;
+
+  for (const segment of segments) {
+    const { quantity, name } = extractQuantityAndName(segment);
+    if (!name.trim()) continue;
+
+    const match = findBestMatch(name, menuItems);
+    if (!match || match.score < threshold) continue;
+
+    confidentMatchCount += 1;
+    const existing = matchedByItemId.get(match.item.id);
+    if (existing) {
+      existing.quantity += quantity;
+    } else {
+      matchedByItemId.set(match.item.id, { menuItem: match.item, quantity });
+    }
+  }
+
+  if (confidentMatchCount === 0) return null;
+
+  return Array.from(matchedByItemId.values());
+}
