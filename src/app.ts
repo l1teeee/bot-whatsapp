@@ -19,6 +19,19 @@ declare module 'fastify' {
   }
 }
 
+const PRIVACY_POLICY_HTML = `<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="UTF-8"><title>Politica de Privacidad</title></head>
+<body>
+<h1>Politica de Privacidad</h1>
+<p>Este servicio procesa mensajes de WhatsApp unicamente para gestionar pedidos
+de restaurante: nombre, numero de telefono y contenido del pedido.</p>
+<p>Los datos se almacenan de forma segura y no se comparten con terceros,
+excepto lo necesario para operar el servicio de mensajeria de WhatsApp Business API.</p>
+<p>Para solicitar la eliminacion de tus datos, contacta a: alejandro23.am29@gmail.com</p>
+</body>
+</html>`;
+
 export function buildApp(): FastifyInstance {
   const app = Fastify({
     logger: {
@@ -56,6 +69,11 @@ export function buildApp(): FastifyInstance {
   app.register(async (scopedApp) => {
     await scopedApp.register(rateLimit, { max: 30, timeWindow: '1 minute' });
     await scopedApp.register(ordersRoutes);
+  });
+
+  app.get('/privacy', async (_request, reply) => {
+    reply.type('text/html');
+    return PRIVACY_POLICY_HTML;
   });
 
   app.get('/health', async (_request, reply) => {
