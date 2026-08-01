@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { apiSuccess } from '../../shared/types/api-response';
 import { AppError } from '../../shared/errors/app-error';
 import { sendTextMessage } from '../whatsapp/whatsapp.client';
-import { listOrders, getOrderWithLogs, updateOrderStatus } from './orders.service';
+import { listOrders, getOrderWithLogs, updateOrderStatus, setOrderPosition, removeOrder } from './orders.service';
 
 const listQuerySchema = z.object({
   status: z.enum(['pending', 'processing', 'completed', 'cancelled']).optional(),
@@ -23,6 +23,18 @@ const patchStatusParamsSchema = z.object({
 const patchStatusBodySchema = z.object({
   status: z.enum(['processing', 'completed', 'cancelled']),
   notes: z.string().optional(),
+});
+
+const patchPositionParamsSchema = z.object({
+  id: z.coerce.number().int().positive(),
+});
+
+const patchPositionBodySchema = z.object({
+  position: z.coerce.number().int().min(0),
+});
+
+const deleteParamsSchema = z.object({
+  id: z.coerce.number().int().positive(),
 });
 
 export async function list(request: FastifyRequest, reply: FastifyReply): Promise<void> {
@@ -75,4 +87,31 @@ export async function patchStatus(request: FastifyRequest, reply: FastifyReply):
   );
 
   reply.send(apiSuccess(order));
+}
+
+export async function patchPosition(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  const paramsResult = patchPositionParamsSchema.safeParse(request.params);
+  if (!paramsResult.success) {
+    throw AppError.validation(paramsResult.error.message);
+  }
+
+  const bodyResult = patchPositionBodySchema.safeParse(request.body);
+  if (!bodyResult.success) {
+    throw AppError.validation(bodyResult.error.message);
+  }
+
+  const order = await setOrderPosition(paramsResult.data.id, bodyResult.data.position);
+
+  reply.send(apiSuccess(order));
+}
+
+export async function remove(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  const paramsResult = deleteParamsSchema.safeParse(request.params);
+  if (!paramsResult.success) {
+    throw AppError.validation(paramsResult.error.message);
+  }
+
+  await removeOrder(paramsResult.data.id);
+
+  reply.send(apiSuccess({ id: paramsResult.data.id, deleted: true }));
 }

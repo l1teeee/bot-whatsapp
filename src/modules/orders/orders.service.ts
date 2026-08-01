@@ -8,7 +8,24 @@ import {
   findOrders,
   updateOrderStatusById,
   insertOrderLog,
+  updateOrderPosition,
+  deleteOrder,
 } from './orders.repository';
+
+export function reorderIds(ids: number[], movingId: number, targetIndex: number): number[] {
+  const result = [...ids];
+  const currentIndex = result.indexOf(movingId);
+
+  if (currentIndex === -1) {
+    return result;
+  }
+
+  result.splice(currentIndex, 1);
+  const clampedIndex = Math.min(Math.max(targetIndex, 0), result.length);
+  result.splice(clampedIndex, 0, movingId);
+
+  return result;
+}
 
 export async function createOrder(input: CreateOrderInput): Promise<Order> {
   return insertOrder(input);
@@ -51,4 +68,27 @@ export async function updateOrderStatus(id: number, input: UpdateOrderStatusInpu
   await insertOrderLog(id, input.status, input.notes);
 
   return updatedOrder;
+}
+
+export async function setOrderPosition(id: number, position: number): Promise<Order> {
+  const order = await findOrderById(id);
+  if (!order) {
+    throw AppError.notFound(`Order with id ${id} not found`);
+  }
+
+  const updatedOrder = await updateOrderPosition(id, position);
+  if (!updatedOrder) {
+    throw AppError.notFound(`Order with id ${id} not found`);
+  }
+
+  return updatedOrder;
+}
+
+export async function removeOrder(id: number): Promise<void> {
+  const order = await findOrderById(id);
+  if (!order) {
+    throw AppError.notFound(`Order with id ${id} not found`);
+  }
+
+  await deleteOrder(id);
 }

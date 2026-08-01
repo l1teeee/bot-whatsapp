@@ -99,6 +99,12 @@ El pedido pendiente (`pendingOrder`) no se persiste en una columna aparte: al en
   `POST /api/menu`, `PATCH /api/menu/:id`. `GET /api/menu`, `/webhooks/meta` y `/health` siguen
   siendo publicas. Sin el header (o con uno incorrecto) responde `401 UNAUTHORIZED`.
 
+### Eliminacion de pedidos (soft delete)
+
+`DELETE /api/orders/:id` implementa un borrado logico: la fila y su historial (`order_logs`) se conservan en la base de datos, pero el pedido se marca como eliminado (`deleted_at = NOW()`) y deja de aparecer en los listados. Todos los endpoints de lectura (`GET /api/orders`, `GET /api/orders/:id`) excluyen automaticamente los pedidos eliminados.
+
+Para recuperar un pedido eliminado, ejecutar manualmente: `UPDATE orders SET deleted_at = NULL WHERE id = ...`.
+
 ## Deployment
 
 `render.yaml` incluido para desplegar directo en Render (blueprint). Configurar las variables marcadas `sync: false` desde el dashboard.

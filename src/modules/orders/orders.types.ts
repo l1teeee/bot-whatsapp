@@ -21,6 +21,7 @@ export interface Order {
   total: number;
   status: OrderStatus;
   notes: string | null;
+  position: number;
   created_at: Date;
   updated_at: Date;
 }
