@@ -1,4 +1,3 @@
-import { env } from '../../config/env';
 import { parseOrderText, type ParsedItem } from '../../shared/utils/order-parser';
 import { ConversationState, type ConversationContext, type StateMachineResult } from './conversations.types';
 
@@ -21,16 +20,19 @@ export function processMessage(
     case ConversationState.INITIAL: {
       return {
         newState: ConversationState.MENU_SENT,
-        responseMessage: `Hola, bienvenido a ${env.RESTAURANT_NAME}. Escribenos lo que necesites y te ayudamos con tu pedido.`,
+        responseMessage: `Hola, bienvenido a ${context.restaurantName}. Escribenos lo que necesites y te ayudamos con tu pedido.`,
         sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
         pendingOrder: null,
       };
     }
 
     case ConversationState.MENU_SENT: {
+      const menuLinkText = context.menuLink
+        ? `Puedes ver nuestro menu completo aqui: ${context.menuLink}\n\n`
+        : '';
       return {
         newState: ConversationState.TAKING_ORDER,
-        responseMessage: `Puedes ver nuestro menu completo aqui: ${env.MENU_LINK}\n\nEscribe los productos que deseas pedir (ej: "2 hamburguesas, 1 coca cola").`,
+        responseMessage: `${menuLinkText}Escribe los productos que deseas pedir (ej: "2 hamburguesas, 1 coca cola").`,
         sideEffects: [{ type: 'SEND_MENU', phoneNumber: context.conversation.phone_number, items: context.menuItems }],
         pendingOrder: null,
       };
@@ -101,7 +103,7 @@ export function processMessage(
     default: {
       return {
         newState: ConversationState.INITIAL,
-        responseMessage: `Hola, bienvenido a ${env.RESTAURANT_NAME}.`,
+        responseMessage: `Hola, bienvenido a ${context.restaurantName}.`,
         sideEffects: [],
         pendingOrder: null,
       };

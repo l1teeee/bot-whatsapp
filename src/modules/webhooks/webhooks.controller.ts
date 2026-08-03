@@ -3,6 +3,7 @@ import { env } from '../../config/env';
 import { metaWebhookVerifyQuerySchema, metaWebhookPayloadSchema } from './webhooks.types';
 import { isValidMetaSignature, extractIncomingMessage } from './webhooks.service';
 import { processIncomingMessage } from '../conversations/conversations.service';
+import { findTenantByPhoneNumberId } from '../tenants/tenants.repository';
 
 export async function verify(request: FastifyRequest, reply: FastifyReply): Promise<void> {
   const parsed = metaWebhookVerifyQuerySchema.safeParse(request.query);
@@ -32,10 +33,17 @@ export async function receive(request: FastifyRequest, reply: FastifyReply): Pro
   }
 
   const extracted = extractIncomingMessage(parsed.data);
-  if (extracted) {
-    processIncomingMessage(extracted.phoneNumber, extracted.messageType, extracted.messageContent).catch((err) => {
-      request.log.error(err);
-    });
+  if (extracted && extracted.phoneNumberId) {
+    const tenant = await findTenantByPhoneNumberId(extracted.phoneNumberId);
+    if (tenant) {
+      processIncomingMessage(tenant, extracted.phoneNumber, extracted.messageType, extracted.messageContent).catch((err) => {
+        request.log.error(err);
+      });
+    } else {
+      request.log.warn({ phoneNumberId: extracted.phoneNumberId }, 'Tenant not found for phone_number_id');
+    }
+  } else if (extracted) {
+    request.log.warn({ extracted }, 'Missing phoneNumberId in webhook message');
   }
 
   reply.code(200).send();

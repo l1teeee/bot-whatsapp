@@ -1,4 +1,3 @@
-import { env } from '../../config/env';
 import { parseOrderText } from '../../shared/utils/order-parser';
 import { normalizePhoneNumber } from '../../shared/utils/phone-validator';
 import { upsertUser } from '../users/users.repository';
@@ -6,13 +5,15 @@ import { getAvailableMenuItems } from '../menu/menu.service';
 import { createOrder } from '../orders/orders.service';
 import type { OrderItem } from '../orders/orders.types';
 import { sendTextMessage, sendListMessage } from '../whatsapp/whatsapp.client';
+import type { Tenant } from '../tenants/tenants.types';
 import { findConversationByPhoneNumber, upsertConversation } from './conversations.repository';
 import { ORDER_ID_PLACEHOLDER, processMessage } from './state-machine';
 import { ConversationState, type Conversation, type ConversationContext, type SideEffect } from './conversations.types';
 
-function buildFallbackConversation(phoneNumber: string): Conversation {
+function buildFallbackConversation(tenantId: number, phoneNumber: string): Conversation {
   return {
     id: 0,
+    tenant_id: tenantId,
     phone_number: phoneNumber,
     state: ConversationState.INITIAL,
     last_message: null,
@@ -21,21 +22,33 @@ function buildFallbackConversation(phoneNumber: string): Conversation {
   };
 }
 
-async function runSideEffects(sideEffects: SideEffect[]): Promise<number | null> {
+async function runSideEffects(tenant: Tenant, sideEffects: SideEffect[]): Promise<number | null> {
   let createdOrderId: number | null = null;
 
   for (const sideEffect of sideEffects) {
     switch (sideEffect.type) {
       case 'UPSERT_USER': {
-        await upsertUser({ phone_number: sideEffect.phoneNumber, restaurant_name: env.RESTAURANT_NAME });
+        await upsertUser(tenant.id, { phone_number: sideEffect.phoneNumber, restaurant_name: tenant.name });
         break;
       }
       case 'SEND_TEXT': {
-        await sendTextMessage(sideEffect.phoneNumber, sideEffect.message);
+        if (tenant.whatsapp_phone_number_id && tenant.whatsapp_access_token) {
+          await sendTextMessage(
+            { phoneNumberId: tenant.whatsapp_phone_number_id, accessToken: tenant.whatsapp_access_token },
+            sideEffect.phoneNumber,
+            sideEffect.message
+          );
+        }
         break;
       }
       case 'SEND_MENU': {
-        await sendListMessage(sideEffect.phoneNumber, sideEffect.items);
+        if (tenant.whatsapp_phone_number_id && tenant.whatsapp_access_token) {
+          await sendListMessage(
+            { phoneNumberId: tenant.whatsapp_phone_number_id, accessToken: tenant.whatsapp_access_token },
+            sideEffect.phoneNumber,
+            sideEffect.items
+          );
+        }
         break;
       }
       case 'CREATE_ORDER': {
@@ -46,7 +59,7 @@ async function runSideEffects(sideEffects: SideEffect[]): Promise<number | null>
           unit_price: entry.menuItem.price,
         }));
         const total = items.reduce((sum, item) => sum + item.quantity * item.unit_price, 0);
-        const order = await createOrder({ phone_number: sideEffect.phoneNumber, items, total });
+        const order = await createOrder(tenant.id, { phone_number: sideEffect.phoneNumber, items, total });
         createdOrderId = order.id;
         break;
       }
@@ -59,6 +72,7 @@ async function runSideEffects(sideEffects: SideEffect[]): Promise<number | null>
 }
 
 export async function processIncomingMessage(
+  tenant: Tenant,
   phoneNumber: string,
   messageType: string,
   messageContent: string,
@@ -69,24 +83,30 @@ export async function processIncomingMessage(
 
   const normalizedPhoneNumber = normalizePhoneNumber(phoneNumber);
 
-  const menuItems = await getAvailableMenuItems();
-  const existingConversation = await findConversationByPhoneNumber(normalizedPhoneNumber);
-  const conversation = existingConversation ?? buildFallbackConversation(normalizedPhoneNumber);
+  const menuItems = await getAvailableMenuItems(tenant.id);
+  const existingConversation = await findConversationByPhoneNumber(tenant.id, normalizedPhoneNumber);
+  const conversation = existingConversation ?? buildFallbackConversation(tenant.id, normalizedPhoneNumber);
 
   const pendingOrder =
     conversation.state === ConversationState.CONFIRMING && conversation.last_message
       ? parseOrderText(conversation.last_message, menuItems)
       : null;
 
-  const context: ConversationContext = { conversation, menuItems, pendingOrder };
+  const context: ConversationContext = {
+    conversation,
+    menuItems,
+    pendingOrder,
+    restaurantName: tenant.name,
+    menuLink: tenant.menu_link,
+  };
 
   const result = processMessage(conversation.state, messageContent, context);
 
   // users.phone_number es referenciada por FK desde conversations y orders:
   // el UPSERT_USER debe ejecutarse antes de escribir la conversation o la orden.
-  const createdOrderId = await runSideEffects(result.sideEffects);
+  const createdOrderId = await runSideEffects(tenant, result.sideEffects);
 
-  await upsertConversation({
+  await upsertConversation(tenant.id, {
     phone_number: normalizedPhoneNumber,
     state: result.newState,
     last_message: messageContent,
@@ -96,5 +116,11 @@ export async function processIncomingMessage(
     ? result.responseMessage.replace(ORDER_ID_PLACEHOLDER, `#${createdOrderId}`)
     : result.responseMessage;
 
-  await sendTextMessage(normalizedPhoneNumber, responseMessage);
+  if (tenant.whatsapp_phone_number_id && tenant.whatsapp_access_token) {
+    await sendTextMessage(
+      { phoneNumberId: tenant.whatsapp_phone_number_id, accessToken: tenant.whatsapp_access_token },
+      normalizedPhoneNumber,
+      responseMessage
+    );
+  }
 }

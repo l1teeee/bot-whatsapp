@@ -10,6 +10,7 @@ const testDate = new Date();
 const menuItems: MenuItem[] = [
   {
     id: 1,
+    tenant_id: 1,
     name: 'Hamburguesa Clasica',
     description: null,
     price: 8.5,
@@ -19,6 +20,7 @@ const menuItems: MenuItem[] = [
   },
   {
     id: 2,
+    tenant_id: 1,
     name: 'Coca Cola',
     description: null,
     price: 2,
@@ -28,6 +30,7 @@ const menuItems: MenuItem[] = [
   },
   {
     id: 3,
+    tenant_id: 1,
     name: 'Papas Fritas',
     description: null,
     price: 3.5,
@@ -39,6 +42,7 @@ const menuItems: MenuItem[] = [
 
 const baseConversation: Conversation = {
   id: 1,
+  tenant_id: 1,
   phone_number: '+5215555555555',
   state: ConversationState.INITIAL,
   last_message: null,
@@ -53,6 +57,8 @@ describe('processMessage', () => {
         conversation: baseConversation,
         menuItems,
         pendingOrder: null,
+        restaurantName: 'Test Restaurant',
+        menuLink: 'https://example.com/menu',
       };
 
       const result = processMessage(ConversationState.INITIAL, 'Hola', context);
@@ -67,6 +73,8 @@ describe('processMessage', () => {
         conversation: baseConversation,
         menuItems,
         pendingOrder: null,
+        restaurantName: 'Test Restaurant',
+        menuLink: 'https://example.com/menu',
       };
 
       const result = processMessage(ConversationState.INITIAL, 'Hola', context);

@@ -1,16 +1,15 @@
 # whatsapp-order-bot-backend
 
-Backend de automatizacion de pedidos por WhatsApp/Instagram para restaurantes. Node.js 20+, TypeScript estricto, Fastify 5, PostgreSQL, Zod, pino.
+Backend multi-tenant de automatizacion de pedidos por WhatsApp para restaurantes. Node.js 20+, TypeScript estricto, Fastify 5, PostgreSQL, Zod, pino.
 
 ## Setup
 
 ```bash
 npm install
 cp .env.example .env   # completar con valores reales
+npm run migrate        # aplica las migraciones pendientes
 npm run dev
 ```
-
-Requiere una base de datos Postgres ya desplegada con las tablas `users`, `conversations`, `menu_items`, `orders`, `order_logs` (ver seccion Base de datos).
 
 ## Scripts
 
@@ -18,7 +17,8 @@ Requiere una base de datos Postgres ya desplegada con las tablas `users`, `conve
 |---|---|
 | `npm run dev` | Servidor con reload (`tsx watch`) |
 | `npm run build` | Compila a `dist/` |
-| `npm start` | Corre el build compilado |
+| `npm start` | Aplica migraciones y corre el build |
+| `npm run migrate` | Solo aplica migraciones |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm test` | Corre tests con vitest |
 
@@ -28,17 +28,99 @@ Ver `.env.example`. Todas se validan con Zod al arrancar (`src/config/env.ts`); 
 
 | Variable | Descripcion |
 |---|---|
-| `PORT` | Puerto HTTP (default 3000) |
 | `DATABASE_URL` | Connection string de Postgres |
-| `META_ACCESS_TOKEN` | Token de acceso a Graph API |
-| `META_APP_SECRET` | Secreto de la app de Meta, usado para verificar `X-Hub-Signature-256` |
-| `PHONE_NUMBER_ID` | ID del numero de WhatsApp Business |
-| `VERIFY_TOKEN` | Token para la verificacion GET del webhook |
-| `RESTAURANT_NAME` | Nombre usado en los mensajes automaticos |
-| `MENU_LINK` | URL publica del menu |
+| `META_APP_SECRET` | Secreto de la App de Meta, verifica `X-Hub-Signature-256`. Comun a todos los tenants |
+| `VERIFY_TOKEN` | Token para la verificacion GET del webhook. Comun a todos los tenants |
+| `META_ACCESS_TOKEN`, `PHONE_NUMBER_ID`, `RESTAURANT_NAME`, `MENU_LINK` | Solo para configurar el tenant por defecto en el primer arranque |
+| `JWT_SECRET` | Firma de los access tokens. Minimo 32 caracteres |
+| `ACCESS_TOKEN_TTL_MINUTES` | Vida del access token (default 15) |
+| `REFRESH_TOKEN_TTL_DAYS` | Vida del refresh token (default 30) |
+| `ENCRYPTION_KEY` | 64 caracteres hex. Cifra los tokens de WhatsApp por tenant en reposo |
+| `APP_URL` | URL publica del panel, para construir los links de invitacion |
 | `CORS_ORIGINS` | Origenes permitidos, separados por coma |
-| `NODE_ENV` | `development` \| `production` \| `test` |
-| `ADMIN_API_KEY` | Minimo 32 caracteres. Requerida en el header `X-API-Key` de las rutas administrativas |
+
+## Multi-tenancy
+
+Cada restaurante es un tenant. Las tablas `users`, `conversations`, `menu_items`, `orders` y `order_logs` llevan `tenant_id NOT NULL`.
+
+El aislamiento se aplica a nivel de aplicacion, no con RLS: hay un solo usuario de base de datos, y `tenantId` es el **primer parametro obligatorio** de toda funcion de repositorio, que lo traduce a un `tenant_id = $n` en el WHERE. Es explicito y testeable.
+
+De donde sale el `tenantId` segun el origen de la peticion:
+
+| Origen | Resolucion |
+|---|---|
+| Panel | Claim `tid` del JWT firmado. Nunca de query, body o params |
+| Webhook de Meta | `metadata.phone_number_id` del payload contra `tenants.whatsapp_phone_number_id` |
+
+`RESTAURANT_NAME`, `MENU_LINK`, `PHONE_NUMBER_ID` y `META_ACCESS_TOKEN` dejaron de ser configuracion global: viven en la tabla `tenants` y se editan desde `PATCH /api/settings`. Las variables de entorno homonimas solo siembran el tenant por defecto la primera vez (`src/modules/tenants/tenants.bootstrap.ts`).
+
+`META_APP_SECRET` y `VERIFY_TOKEN` siguen siendo globales porque en Meta son propiedades de la App, no del numero.
+
+## Autenticacion
+
+Login con email y contrasena. La API key administrativa fue eliminada.
+
+- **Contrasenas**: Argon2id (`@node-rs/argon2`) con los parametros minimos de OWASP (19 MiB, 2 pasadas).
+- **Access token**: JWT HS256 de 15 minutos, en memoria en el cliente, viaja en `Authorization: Bearer`.
+- **Refresh token**: opaco de 256 bits, rotativo, guardado **hasheado** (SHA-256) en `refresh_tokens`. Viaja en cookie `httpOnly`, `SameSite=Lax`, `Secure` en produccion, con `Path=/api/auth`.
+- **Deteccion de reuso**: si aparece un refresh token ya rotado, se revocan todas las sesiones de esa cuenta.
+- El navegador nunca habla con el backend directamente: en desarrollo via el proxy de Vite y en produccion via el rewrite de `/api/*` en `vercel.json`. Al ser mismo origen, `SameSite=Lax` basta y corta el CSRF de raiz.
+
+### Altas
+
+Hay dos caminos distintos, y conviene no confundirlos:
+
+**Sumar a alguien a un restaurante existente** va siempre por invitacion. El owner llama `POST /api/team/invitations` y comparte el `invite_url` que devuelve. No hay proveedor de email configurado, asi que el link se envia a mano.
+
+**Dar de alta un restaurante nuevo** pasa por `POST /api/auth/register`:
+
+| Situacion | Comportamiento |
+|---|---|
+| No existe ninguna cuenta | Registro libre. Crea el tenant inicial y adopta el tenant por defecto con sus pedidos y menu previos |
+| Ya hay cuentas y `TENANT_SIGNUP_CODE` sin definir | 403. Solo se entra por invitacion |
+| Ya hay cuentas y `TENANT_SIGNUP_CODE` definido | Se permite si el `signup_code` coincide. Crea un tenant nuevo y vacio |
+
+El codigo se compara con `timingSafeEqual`. Sirve para evitar altas masivas, no para proteger datos: un tenant nuevo nace aislado y no ve informacion de ningun otro.
+
+### Roles
+
+| Rol | Puede |
+|---|---|
+| `owner` | Todo: ajustes del restaurante, gestion de equipo, borrar pedidos, editar menu |
+| `staff` | Operar pedidos y ver el menu y los ajustes en modo lectura |
+
+## Endpoints
+
+Todas las respuestas usan el mismo envoltorio:
+
+```ts
+{ success: true, data: T }
+{ success: false, error: { code: string, message: string } }
+```
+
+| Metodo | Ruta | Acceso |
+|---|---|---|
+| GET | `/api/auth/registration-status` | Publico |
+| POST | `/api/auth/register` | Publico, solo la primera cuenta |
+| POST | `/api/auth/login` | Publico |
+| POST | `/api/auth/refresh` | Cookie |
+| POST | `/api/auth/logout` | Cookie |
+| POST | `/api/auth/accept-invitation` | Publico con token |
+| GET | `/api/auth/me` | Autenticado |
+| POST | `/api/auth/change-password` | Autenticado |
+| GET | `/api/settings` | Autenticado |
+| PATCH | `/api/settings` | Owner |
+| GET | `/api/team` | Owner |
+| POST | `/api/team/invitations` | Owner |
+| DELETE | `/api/team/invitations/:id` | Owner |
+| PATCH | `/api/team/members/:id/status` | Owner |
+| GET | `/api/orders`, `/api/orders/:id` | Autenticado |
+| PATCH | `/api/orders/:id/status`, `/api/orders/:id/position` | Autenticado |
+| DELETE | `/api/orders/:id` | Owner |
+| GET | `/api/menu` | Autenticado |
+| POST | `/api/menu`, PATCH `/api/menu/:id` | Owner |
+| GET/POST | `/webhooks/meta` | Firma de Meta |
+| GET | `/health`, `/privacy` | Publico |
 
 ## Arquitectura
 
@@ -46,27 +128,24 @@ Ver `.env.example`. Todas se validan con Zod al arrancar (`src/config/env.ts`); 
 src/
   config/       env.ts (validacion Zod), db.ts (pool pg)
   modules/
-    webhooks/       recibe eventos de Meta, verifica firma, delega a conversations
+    auth/           cuentas, sesiones, invitaciones, roles
+    tenants/        restaurantes, credenciales de WhatsApp, bootstrap del tenant por defecto
+    webhooks/       recibe eventos de Meta, verifica firma, resuelve tenant, delega
     conversations/  maquina de estados pura (state-machine.ts) + orquestacion (service)
     orders/         CRUD de pedidos, transiciones de estado, order_logs
     menu/           CRUD de items del menu
-    whatsapp/       cliente HTTP hacia Graph API (envio de mensajes)
-    users/          repositorio de usuarios (upsert al iniciar conversacion)
-  plugins/      error-handler, cors, sanitize, request-logger, api-key-auth (todos usan
-                fastify-plugin para romper la encapsulacion de Fastify y aplicarse a nivel global)
-  shared/       AppError, ApiResponse, order-parser (fuzzy matching), phone-validator
-  app.ts        arma la instancia de Fastify y registra plugins/rutas
-  server.ts     entry point, maneja SIGTERM/SIGINT
+    whatsapp/       cliente HTTP hacia Graph API, recibe credenciales por tenant
+    users/          repositorio de usuarios finales de WhatsApp
+  plugins/      error-handler, cors, cookie, sanitize, request-logger, auth
+  shared/       AppError, ApiResponse, crypto (AES-256-GCM + hashing), order-parser, phone-validator
+  scripts/      run-migrations.ts
 ```
 
-### Formato de respuesta
+### Migraciones
 
-```ts
-// exito
-{ success: true, data: T }
-// error
-{ success: false, error: { code: string, message: string } }
-```
+`migrations/*.sql` se aplican en orden alfabetico. El runner (`src/scripts/run-migrations.ts`) lleva control en la tabla `schema_migrations`: cada archivo se aplica **una sola vez**, dentro de una transaccion, bajo un advisory lock que evita que dos replicas migren a la vez.
+
+Guarda el checksum de cada migracion aplicada. Editar un archivo ya aplicado hace fallar el arranque a proposito: es preferible a que la base y el repositorio diverjan en silencio. Para cambiar algo, crea una migracion nueva.
 
 ### Maquina de estados de conversacion
 
@@ -80,31 +159,25 @@ Funcion pura `processMessage(currentState, message, context) -> { newState, resp
 | 3 CONFIRMING | "si" crea la orden y pasa a 4; "no" vuelve a 2 |
 | 4 ORDER_PLACED | Cualquier mensaje nuevo reinicia el flujo, pasa a 0 |
 
-El pedido pendiente (`pendingOrder`) no se persiste en una columna aparte: al entrar a `CONFIRMING` se re-parsea `conversation.last_message` (el texto original del pedido) contra el menu vigente cuando llega el siguiente mensaje.
+El pedido pendiente (`pendingOrder`) no se persiste en una columna aparte: al entrar a `CONFIRMING` se re-parsea `conversation.last_message` contra el menu vigente cuando llega el siguiente mensaje.
 
 ### Parseo de pedidos
 
-`src/shared/utils/order-parser.ts`: separa el texto por comas/saltos de linea/"y"/"+", extrae cantidad (numero o palabra en espanol) y nombre por segmento, y hace fuzzy matching (distancia de Levenshtein normalizada + bonus por substring) contra `menuItems`. Retorna `null` si ningun segmento supera el `threshold` (default 0.6).
+`src/shared/utils/order-parser.ts`: separa el texto por comas/saltos de linea/"y"/"+", extrae cantidad y nombre por segmento, y hace fuzzy matching (Levenshtein normalizado + bonus por substring) contra `menuItems`. Retorna `null` si ningun segmento supera el `threshold` (default 0.6).
 
 ### Seguridad
 
-- Firma de Meta (`X-Hub-Signature-256`) verificada con HMAC-SHA256 sobre el body crudo (capturado en `app.ts` via un content-type parser custom) y comparada con `crypto.timingSafeEqual`.
-- Rate limiting con `@fastify/rate-limit` aplicado especificamente a `/api/orders` (30 req/min).
-- CORS restringido a `CORS_ORIGINS`.
-- Sanitizacion de strings del body (trim, remocion de bytes nulos) antes de validar.
-- Errores nunca exponen stack traces al cliente en `NODE_ENV=production`.
-- Rutas administrativas protegidas con API key (`src/plugins/api-key-auth.plugin.ts`): requieren
-  el header `X-API-Key` con el valor de `ADMIN_API_KEY`, comparado con `crypto.timingSafeEqual`.
-  Rutas protegidas: `GET /api/orders`, `GET /api/orders/:id`, `PATCH /api/orders/:id/status`,
-  `POST /api/menu`, `PATCH /api/menu/:id`. `GET /api/menu`, `/webhooks/meta` y `/health` siguen
-  siendo publicas. Sin el header (o con uno incorrecto) responde `401 UNAUTHORIZED`.
+- Firma de Meta verificada con HMAC-SHA256 sobre el body crudo y `crypto.timingSafeEqual`.
+- Rate limiting: 10 intentos de login por 15 min, 5 registros por hora, 120 req/min en el resto del panel.
+- Login con mensaje generico y coste constante (se verifica contra un hash señuelo cuando el email no existe) para no filtrar que cuentas existen.
+- Los access tokens de WhatsApp se cifran con AES-256-GCM antes de guardarse y nunca se devuelven al cliente.
+- Cambiar la contrasena revoca todas las sesiones abiertas.
+- Sanitizacion de strings del body antes de validar; errores sin stack trace en produccion.
 
 ### Eliminacion de pedidos (soft delete)
 
-`DELETE /api/orders/:id` implementa un borrado logico: la fila y su historial (`order_logs`) se conservan en la base de datos, pero el pedido se marca como eliminado (`deleted_at = NOW()`) y deja de aparecer en los listados. Todos los endpoints de lectura (`GET /api/orders`, `GET /api/orders/:id`) excluyen automaticamente los pedidos eliminados.
-
-Para recuperar un pedido eliminado, ejecutar manualmente: `UPDATE orders SET deleted_at = NULL WHERE id = ...`.
+`DELETE /api/orders/:id` marca `deleted_at = NOW()`; la fila y su historial se conservan pero desaparecen de los listados. Para recuperar: `UPDATE orders SET deleted_at = NULL WHERE id = ...`.
 
 ## Deployment
 
-`render.yaml` incluido para desplegar directo en Render (blueprint). Configurar las variables marcadas `sync: false` desde el dashboard.
+Desplegado en Railway (proyecto `BOT-BACKEND`, servicio `backend`). `npm start` aplica las migraciones pendientes antes de levantar el servidor. `render.yaml` se mantiene como blueprint alternativo.

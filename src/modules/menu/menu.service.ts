@@ -6,23 +6,23 @@ import {
   updateMenuItemById,
 } from './menu.repository';
 
-export async function getAvailableMenuItems(): Promise<MenuItem[]> {
-  return findAvailableMenuItems();
+export async function getAvailableMenuItems(tenantId: number): Promise<MenuItem[]> {
+  return findAvailableMenuItems(tenantId);
 }
 
-export async function createMenuItem(input: CreateMenuItemInput): Promise<MenuItem> {
+export async function createMenuItem(tenantId: number, input: CreateMenuItemInput): Promise<MenuItem> {
   if (input.price <= 0) {
     throw AppError.validation('Price must be greater than 0');
   }
-  return insertMenuItem(input);
+  return insertMenuItem(tenantId, input);
 }
 
-export async function updateMenuItem(id: number, input: UpdateMenuItemInput): Promise<MenuItem> {
+export async function updateMenuItem(tenantId: number, id: number, input: UpdateMenuItemInput): Promise<MenuItem> {
   if (input.price !== undefined && input.price <= 0) {
     throw AppError.validation('Price must be greater than 0');
   }
 
-  const updated = await updateMenuItemById(id, input);
+  const updated = await updateMenuItemById(tenantId, id, input);
   if (!updated) {
     throw AppError.notFound(`Menu item ${id} not found`);
   }

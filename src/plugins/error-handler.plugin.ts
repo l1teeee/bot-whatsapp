@@ -18,6 +18,14 @@ async function errorHandlerPluginImpl(fastify: FastifyInstance): Promise<void> {
       return;
     }
 
+    // 23505 = unique_violation. Llega, por ejemplo, cuando dos altas con el
+    // mismo email corren a la vez y una gana la constraint.
+    if ((error as { code?: string }).code === '23505') {
+      request.log.warn({ err: error }, 'Unique violation');
+      reply.code(409).send(apiError('CONFLICT', 'El recurso ya existe'));
+      return;
+    }
+
     request.log.error({ err: error }, 'Unhandled error');
     const message = env.NODE_ENV === 'production' ? 'Internal server error' : error.message;
     reply.code((error as { statusCode?: number }).statusCode ?? 500).send(apiError('INTERNAL_ERROR', message));

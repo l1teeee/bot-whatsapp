@@ -4,6 +4,7 @@ import type { MenuItem, CreateMenuItemInput, UpdateMenuItemInput } from './menu.
 function mapRow(row: Record<string, unknown>): MenuItem {
   return {
     id: row.id as number,
+    tenant_id: row.tenant_id as number,
     name: row.name as string,
     description: row.description as string | null,
     price: Number(row.price as string),
@@ -13,31 +14,36 @@ function mapRow(row: Record<string, unknown>): MenuItem {
   };
 }
 
-export async function findAvailableMenuItems(): Promise<MenuItem[]> {
+export async function findAvailableMenuItems(tenantId: number): Promise<MenuItem[]> {
   const result = await pool.query(
-    'SELECT * FROM menu_items WHERE available = true ORDER BY category, name',
+    'SELECT id, tenant_id, name, description, price, category, available, created_at FROM menu_items WHERE tenant_id = $1 AND available = true ORDER BY category, name',
+    [tenantId]
   );
   return result.rows.map(mapRow);
 }
 
-export async function findMenuItemById(id: number): Promise<MenuItem | null> {
-  const result = await pool.query('SELECT * FROM menu_items WHERE id = $1', [id]);
+export async function findMenuItemById(tenantId: number, id: number): Promise<MenuItem | null> {
+  const result = await pool.query(
+    'SELECT id, tenant_id, name, description, price, category, available, created_at FROM menu_items WHERE tenant_id = $1 AND id = $2',
+    [tenantId, id]
+  );
   const row = result.rows[0];
   return row ? mapRow(row) : null;
 }
 
-export async function insertMenuItem(input: CreateMenuItemInput): Promise<MenuItem> {
+export async function insertMenuItem(tenantId: number, input: CreateMenuItemInput): Promise<MenuItem> {
   const available = input.available ?? true;
   const result = await pool.query(
-    `INSERT INTO menu_items (name, description, price, category, available, created_at)
-     VALUES ($1, $2, $3, $4, $5, NOW())
-     RETURNING *`,
-    [input.name, input.description ?? null, input.price, input.category ?? null, available],
+    `INSERT INTO menu_items (tenant_id, name, description, price, category, available, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, NOW())
+     RETURNING id, tenant_id, name, description, price, category, available, created_at`,
+    [tenantId, input.name, input.description ?? null, input.price, input.category ?? null, available],
   );
   return mapRow(result.rows[0]);
 }
 
 export async function updateMenuItemById(
+  tenantId: number,
   id: number,
   input: UpdateMenuItemInput,
 ): Promise<MenuItem | null> {
@@ -67,11 +73,11 @@ export async function updateMenuItemById(
   }
 
   if (updates.length === 0) {
-    return findMenuItemById(id);
+    return findMenuItemById(tenantId, id);
   }
 
-  values.push(id);
-  const query = `UPDATE menu_items SET ${updates.join(', ')} WHERE id = $${paramIndex} RETURNING *`;
+  values.push(tenantId, id);
+  const query = `UPDATE menu_items SET ${updates.join(', ')} WHERE tenant_id = $${paramIndex} AND id = $${paramIndex + 1} RETURNING id, tenant_id, name, description, price, category, available, created_at`;
 
   const result = await pool.query(query, values);
   const row = result.rows[0];

@@ -27,19 +27,19 @@ export function reorderIds(ids: number[], movingId: number, targetIndex: number)
   return result;
 }
 
-export async function createOrder(input: CreateOrderInput): Promise<Order> {
-  return insertOrder(input);
+export async function createOrder(tenantId: number, input: CreateOrderInput): Promise<Order> {
+  return insertOrder(tenantId, input);
 }
 
-export async function listOrders(query: ListOrdersQuery): Promise<{ orders: Order[]; total: number }> {
-  return findOrders(query);
+export async function listOrders(tenantId: number, query: ListOrdersQuery): Promise<{ orders: Order[]; total: number }> {
+  return findOrders(tenantId, query);
 }
 
-export async function getOrderWithLogs(id: number): Promise<OrderWithLogs | null> {
-  const order = await findOrderById(id);
+export async function getOrderWithLogs(tenantId: number, id: number): Promise<OrderWithLogs | null> {
+  const order = await findOrderById(tenantId, id);
   if (!order) return null;
 
-  const logs = await findOrderLogsByOrderId(id);
+  const logs = await findOrderLogsByOrderId(tenantId, id);
 
   return {
     ...order,
@@ -47,8 +47,8 @@ export async function getOrderWithLogs(id: number): Promise<OrderWithLogs | null
   };
 }
 
-export async function updateOrderStatus(id: number, input: UpdateOrderStatusInput): Promise<Order> {
-  const order = await findOrderById(id);
+export async function updateOrderStatus(tenantId: number, id: number, input: UpdateOrderStatusInput): Promise<Order> {
+  const order = await findOrderById(tenantId, id);
   if (!order) {
     throw AppError.notFound(`Order with id ${id} not found`);
   }
@@ -60,23 +60,23 @@ export async function updateOrderStatus(id: number, input: UpdateOrderStatusInpu
     );
   }
 
-  const updatedOrder = await updateOrderStatusById(id, input.status, input.notes);
+  const updatedOrder = await updateOrderStatusById(tenantId, id, input.status, input.notes);
   if (!updatedOrder) {
     throw AppError.notFound(`Order with id ${id} not found`);
   }
 
-  await insertOrderLog(id, input.status, input.notes);
+  await insertOrderLog(tenantId, id, input.status, input.notes);
 
   return updatedOrder;
 }
 
-export async function setOrderPosition(id: number, position: number): Promise<Order> {
-  const order = await findOrderById(id);
+export async function setOrderPosition(tenantId: number, id: number, position: number): Promise<Order> {
+  const order = await findOrderById(tenantId, id);
   if (!order) {
     throw AppError.notFound(`Order with id ${id} not found`);
   }
 
-  const updatedOrder = await updateOrderPosition(id, position);
+  const updatedOrder = await updateOrderPosition(tenantId, id, position);
   if (!updatedOrder) {
     throw AppError.notFound(`Order with id ${id} not found`);
   }
@@ -84,11 +84,11 @@ export async function setOrderPosition(id: number, position: number): Promise<Or
   return updatedOrder;
 }
 
-export async function removeOrder(id: number): Promise<void> {
-  const order = await findOrderById(id);
+export async function removeOrder(tenantId: number, id: number): Promise<void> {
+  const order = await findOrderById(tenantId, id);
   if (!order) {
     throw AppError.notFound(`Order with id ${id} not found`);
   }
 
-  await deleteOrder(id);
+  await deleteOrder(tenantId, id);
 }

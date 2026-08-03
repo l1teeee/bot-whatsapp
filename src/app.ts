@@ -1,5 +1,6 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import rateLimit from '@fastify/rate-limit';
+import cookie from '@fastify/cookie';
 import crypto from 'crypto';
 import { env } from './config/env';
 import { checkDbConnection } from './config/db';
@@ -7,10 +8,12 @@ import { corsPlugin } from './plugins/cors.plugin';
 import { sanitizePlugin } from './plugins/sanitize.plugin';
 import { requestLoggerPlugin } from './plugins/request-logger.plugin';
 import { errorHandlerPlugin } from './plugins/error-handler.plugin';
-import { apiKeyAuthPlugin } from './plugins/api-key-auth.plugin';
+import { authPlugin } from './plugins/auth.plugin';
 import { webhooksRoutes } from './modules/webhooks/webhooks.routes';
 import { menuRoutes } from './modules/menu/menu.routes';
 import { ordersRoutes } from './modules/orders/orders.routes';
+import { authRoutes } from './modules/auth/auth.routes';
+import { tenantsRoutes } from './modules/tenants/tenants.routes';
 import { apiError } from './shared/types/api-response';
 
 declare module 'fastify' {
@@ -59,15 +62,21 @@ export function buildApp(): FastifyInstance {
 
   app.register(errorHandlerPlugin);
   app.register(corsPlugin);
+  app.register(cookie);
   app.register(sanitizePlugin);
   app.register(requestLoggerPlugin);
-  app.register(apiKeyAuthPlugin);
+  app.register(authPlugin);
 
   app.register(webhooksRoutes);
-  app.register(menuRoutes);
+
+  // Cada grupo se registra en su propio scope para que su rate limit no se
+  // comparta con el resto: el del login es mucho mas estricto que el del panel.
+  app.register(authRoutes);
+  app.register(tenantsRoutes);
 
   app.register(async (scopedApp) => {
-    await scopedApp.register(rateLimit, { max: 30, timeWindow: '1 minute' });
+    await scopedApp.register(rateLimit, { max: 120, timeWindow: '1 minute' });
+    await scopedApp.register(menuRoutes);
     await scopedApp.register(ordersRoutes);
   });
 

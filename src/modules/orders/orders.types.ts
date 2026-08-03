@@ -16,6 +16,7 @@ export interface OrderItem {
 
 export interface Order {
   id: number;
+  tenant_id: number;
   phone_number: string;
   items: OrderItem[];
   total: number;
@@ -28,6 +29,7 @@ export interface Order {
 
 export interface OrderLog {
   id: number;
+  tenant_id: number;
   order_id: number;
   status_change: string;
   changed_at: Date;

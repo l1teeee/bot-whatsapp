@@ -7,14 +7,35 @@ const envSchema = z.object({
   PORT: z.coerce.number().default(3000),
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
-  META_ACCESS_TOKEN: z.string().min(1, 'META_ACCESS_TOKEN is required'),
+
+  // Credenciales a nivel de App de Meta: son las mismas para todos los tenants.
+  // Lo que varia por tenant es el numero (PHONE_NUMBER_ID) y su access token,
+  // que viven en la tabla tenants.
   META_APP_SECRET: z.string().min(1, 'META_APP_SECRET is required'),
-  PHONE_NUMBER_ID: z.string().min(1, 'PHONE_NUMBER_ID is required'),
   VERIFY_TOKEN: z.string().min(1, 'VERIFY_TOKEN is required'),
+
+  // Valores de arranque del tenant por defecto (el que adopta los datos que ya
+  // existian antes de la migracion multi-tenant). Solo se leen la primera vez.
+  META_ACCESS_TOKEN: z.string().min(1, 'META_ACCESS_TOKEN is required'),
+  PHONE_NUMBER_ID: z.string().min(1, 'PHONE_NUMBER_ID is required'),
   RESTAURANT_NAME: z.string().min(1, 'RESTAURANT_NAME is required'),
   MENU_LINK: z.string().url('MENU_LINK must be a valid URL'),
+
   CORS_ORIGINS: z.string().default('http://localhost:3000'),
-  ADMIN_API_KEY: z.string().min(32, 'ADMIN_API_KEY must be at least 32 characters'),
+  APP_URL: z.string().url('APP_URL must be a valid URL').default('http://localhost:3000'),
+
+  JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
+  ACCESS_TOKEN_TTL_MINUTES: z.coerce.number().int().positive().default(15),
+  REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().positive().default(30),
+
+  // 32 bytes en hex. Cifra los access tokens de WhatsApp por tenant en reposo.
+  ENCRYPTION_KEY: z
+    .string()
+    .regex(/^[0-9a-fA-F]{64}$/, 'ENCRYPTION_KEY must be 64 hex characters (32 bytes)'),
+
+  // Sin definir, solo se permite el registro de la primera cuenta. Definida,
+  // habilita el alta de restaurantes nuevos a quien conozca el codigo.
+  TENANT_SIGNUP_CODE: z.string().min(8, 'TENANT_SIGNUP_CODE must be at least 8 characters').optional(),
 });
 
 const parsed = envSchema.safeParse(process.env);

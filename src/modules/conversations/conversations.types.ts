@@ -11,6 +11,7 @@ export enum ConversationState {
 
 export interface Conversation {
   id: number;
+  tenant_id: number;
   phone_number: string;
   state: ConversationState;
   last_message: string | null;
@@ -28,6 +29,8 @@ export interface ConversationContext {
   conversation: Conversation;
   menuItems: MenuItem[];
   pendingOrder: ParsedItem[] | null;
+  restaurantName: string;
+  menuLink: string | null;
 }
 
 export type SideEffect =

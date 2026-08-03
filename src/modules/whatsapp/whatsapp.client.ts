@@ -1,22 +1,27 @@
 import axios from 'axios';
-import { env } from '../../config/env';
 import type { WhatsAppTextMessagePayload, WhatsAppInteractiveListPayload } from './whatsapp.types';
 import type { MenuItem } from '../menu/menu.types';
 
-const BASE_URL = `https://graph.facebook.com/v18.0/${env.PHONE_NUMBER_ID}/messages`;
-
-function getHeaders(): Record<string, string> {
-  return {
-    Authorization: `Bearer ${env.META_ACCESS_TOKEN}`,
-    'Content-Type': 'application/json',
-  };
+export interface WhatsAppCredentials {
+  phoneNumberId: string;
+  accessToken: string;
 }
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export async function sendTextMessage(phoneNumber: string, message: string): Promise<void> {
+export async function sendTextMessage(
+  creds: WhatsAppCredentials,
+  phoneNumber: string,
+  message: string,
+): Promise<void> {
+  const baseUrl = `https://graph.facebook.com/v18.0/${creds.phoneNumberId}/messages`;
+  const headers = {
+    Authorization: `Bearer ${creds.accessToken}`,
+    'Content-Type': 'application/json',
+  };
+
   const payload: WhatsAppTextMessagePayload = {
     messaging_product: 'whatsapp',
     to: phoneNumber,
@@ -28,7 +33,7 @@ export async function sendTextMessage(phoneNumber: string, message: string): Pro
 
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      await axios.post(BASE_URL, payload, { headers: getHeaders() });
+      await axios.post(baseUrl, payload, { headers });
       return;
     } catch (err) {
       if (attempt === 2) {
@@ -45,7 +50,17 @@ export async function sendTextMessage(phoneNumber: string, message: string): Pro
   }
 }
 
-export async function sendListMessage(phoneNumber: string, items: MenuItem[]): Promise<void> {
+export async function sendListMessage(
+  creds: WhatsAppCredentials,
+  phoneNumber: string,
+  items: MenuItem[],
+): Promise<void> {
+  const baseUrl = `https://graph.facebook.com/v18.0/${creds.phoneNumberId}/messages`;
+  const headers = {
+    Authorization: `Bearer ${creds.accessToken}`,
+    'Content-Type': 'application/json',
+  };
+
   const truncatedItems = items.slice(0, 10);
 
   const rows = truncatedItems.map((item) => ({
@@ -80,7 +95,7 @@ export async function sendListMessage(phoneNumber: string, items: MenuItem[]): P
 
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      await axios.post(BASE_URL, payload, { headers: getHeaders() });
+      await axios.post(baseUrl, payload, { headers });
       return;
     } catch (err) {
       if (attempt === 2) {

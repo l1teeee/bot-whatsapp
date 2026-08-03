@@ -1,5 +1,6 @@
 export interface User {
   id: number;
+  tenant_id: number;
   phone_number: string;
   restaurant_name: string;
   created_at: Date;

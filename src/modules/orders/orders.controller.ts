@@ -2,7 +2,9 @@ import type { FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { apiSuccess } from '../../shared/types/api-response';
 import { AppError } from '../../shared/errors/app-error';
+import { actorOf } from '../../plugins/auth.plugin';
 import { sendTextMessage } from '../whatsapp/whatsapp.client';
+import { findTenantById } from '../tenants/tenants.repository';
 import { listOrders, getOrderWithLogs, updateOrderStatus, setOrderPosition, removeOrder } from './orders.service';
 
 const listQuerySchema = z.object({
@@ -38,12 +40,13 @@ const deleteParamsSchema = z.object({
 });
 
 export async function list(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  const actor = actorOf(request);
   const parsed = listQuerySchema.safeParse(request.query);
   if (!parsed.success) {
     throw AppError.validation(parsed.error.message);
   }
 
-  const { orders, total } = await listOrders(parsed.data);
+  const { orders, total } = await listOrders(actor.tenantId, parsed.data);
 
   reply.send(
     apiSuccess({
@@ -56,12 +59,13 @@ export async function list(request: FastifyRequest, reply: FastifyReply): Promis
 }
 
 export async function getById(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  const actor = actorOf(request);
   const parsed = getByIdParamsSchema.safeParse(request.params);
   if (!parsed.success) {
     throw AppError.validation(parsed.error.message);
   }
 
-  const order = await getOrderWithLogs(parsed.data.id);
+  const order = await getOrderWithLogs(actor.tenantId, parsed.data.id);
   if (!order) {
     throw AppError.notFound(`Order with id ${parsed.data.id} not found`);
   }
@@ -70,6 +74,7 @@ export async function getById(request: FastifyRequest, reply: FastifyReply): Pro
 }
 
 export async function patchStatus(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  const actor = actorOf(request);
   const paramsResult = patchStatusParamsSchema.safeParse(request.params);
   if (!paramsResult.success) {
     throw AppError.validation(paramsResult.error.message);
@@ -80,16 +85,25 @@ export async function patchStatus(request: FastifyRequest, reply: FastifyReply):
     throw AppError.validation(bodyResult.error.message);
   }
 
-  const order = await updateOrderStatus(paramsResult.data.id, bodyResult.data);
+  const order = await updateOrderStatus(actor.tenantId, paramsResult.data.id, bodyResult.data);
 
-  sendTextMessage(order.phone_number, `Tu pedido #${order.id} ahora esta: ${order.status}`).catch(
-    (err) => request.log.error(err)
-  );
+  const tenant = await findTenantById(actor.tenantId);
+  if (tenant?.whatsapp_phone_number_id && tenant?.whatsapp_access_token) {
+    sendTextMessage(
+      {
+        phoneNumberId: tenant.whatsapp_phone_number_id,
+        accessToken: tenant.whatsapp_access_token,
+      },
+      order.phone_number,
+      `Tu pedido #${order.id} ahora esta: ${order.status}`
+    ).catch((err) => request.log.error(err));
+  }
 
   reply.send(apiSuccess(order));
 }
 
 export async function patchPosition(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  const actor = actorOf(request);
   const paramsResult = patchPositionParamsSchema.safeParse(request.params);
   if (!paramsResult.success) {
     throw AppError.validation(paramsResult.error.message);
@@ -100,18 +114,19 @@ export async function patchPosition(request: FastifyRequest, reply: FastifyReply
     throw AppError.validation(bodyResult.error.message);
   }
 
-  const order = await setOrderPosition(paramsResult.data.id, bodyResult.data.position);
+  const order = await setOrderPosition(actor.tenantId, paramsResult.data.id, bodyResult.data.position);
 
   reply.send(apiSuccess(order));
 }
 
 export async function remove(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  const actor = actorOf(request);
   const paramsResult = deleteParamsSchema.safeParse(request.params);
   if (!paramsResult.success) {
     throw AppError.validation(paramsResult.error.message);
   }
 
-  await removeOrder(paramsResult.data.id);
+  await removeOrder(actor.tenantId, paramsResult.data.id);
 
   reply.send(apiSuccess({ id: paramsResult.data.id, deleted: true }));
 }
