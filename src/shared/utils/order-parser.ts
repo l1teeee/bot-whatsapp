@@ -7,7 +7,7 @@ export interface ParsedItem {
 
 const DEFAULT_MATCH_THRESHOLD = 0.6;
 
-const SPANISH_NUMBER_WORDS: Record<string, number> = {
+export const SPANISH_NUMBER_WORDS: Record<string, number> = {
   un: 1,
   uno: 1,
   una: 1,

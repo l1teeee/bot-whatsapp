@@ -2,7 +2,7 @@ import { pool } from '../../config/db';
 import { encryptSecret, decryptSecret } from '../../shared/utils/crypto';
 import type { Tenant, CreateTenantInput, UpdateTenantInput } from './tenants.types';
 
-const COLUMNS = `id, name, slug, menu_link, whatsapp_phone_number_id, whatsapp_access_token,
+const COLUMNS = `id, name, slug, menu_link, whatsapp_phone_number_id, whatsapp_access_token, timezone,
                  created_at, updated_at`;
 
 function mapRow(row: Record<string, unknown>): Tenant {
@@ -15,6 +15,7 @@ function mapRow(row: Record<string, unknown>): Tenant {
     menu_link: row.menu_link as string | null,
     whatsapp_phone_number_id: row.whatsapp_phone_number_id as string | null,
     whatsapp_access_token: storedToken ? decryptSecret(storedToken) : null,
+    timezone: row.timezone as string,
     created_at: row.created_at as Date,
     updated_at: row.updated_at as Date,
   };
@@ -87,6 +88,10 @@ export async function updateTenantById(id: number, input: UpdateTenantInput): Pr
   if (input.whatsapp_access_token !== undefined) {
     updates.push(`whatsapp_access_token = $${i++}`);
     values.push(input.whatsapp_access_token ? encryptSecret(input.whatsapp_access_token) : null);
+  }
+  if (input.timezone !== undefined) {
+    updates.push(`timezone = $${i++}`);
+    values.push(input.timezone);
   }
 
   if (updates.length === 0) {

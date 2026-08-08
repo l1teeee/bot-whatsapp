@@ -7,6 +7,17 @@ export enum ConversationState {
   TAKING_ORDER = 2,
   CONFIRMING = 3,
   ORDER_PLACED = 4,
+  RESERVATION_DATE = 5,
+  RESERVATION_PARTY = 6,
+  RESERVATION_NAME = 7,
+  RESERVATION_CONFIRM = 8,
+  RESERVATION_PLACED = 9,
+}
+
+export interface ReservationDraft {
+  reserved_at?: string;
+  party_size?: number;
+  customer_name?: string;
 }
 
 export interface Conversation {
@@ -15,6 +26,7 @@ export interface Conversation {
   phone_number: string;
   state: ConversationState;
   last_message: string | null;
+  reservation_draft: ReservationDraft | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -23,25 +35,31 @@ export interface UpsertConversationInput {
   phone_number: string;
   state: ConversationState;
   last_message: string;
+  reservation_draft?: ReservationDraft | null;
 }
 
 export interface ConversationContext {
   conversation: Conversation;
   menuItems: MenuItem[];
   pendingOrder: ParsedItem[] | null;
+  reservationDraft: ReservationDraft | null;
   restaurantName: string;
   menuLink: string | null;
+  tenantTimeZone: string;
+  now: Date;
 }
 
 export type SideEffect =
   | { type: 'UPSERT_USER'; phoneNumber: string }
   | { type: 'SEND_TEXT'; phoneNumber: string; message: string }
   | { type: 'SEND_MENU'; phoneNumber: string; items: MenuItem[] }
-  | { type: 'CREATE_ORDER'; phoneNumber: string; items: ParsedItem[] };
+  | { type: 'CREATE_ORDER'; phoneNumber: string; items: ParsedItem[] }
+  | { type: 'CREATE_RESERVATION'; phoneNumber: string; draft: ReservationDraft };
 
 export interface StateMachineResult {
   newState: ConversationState;
   responseMessage: string;
   sideEffects: SideEffect[];
   pendingOrder: ParsedItem[] | null;
+  reservationDraft: ReservationDraft | null;
 }

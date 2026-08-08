@@ -3,11 +3,12 @@ import { normalizePhoneNumber } from '../../shared/utils/phone-validator';
 import { upsertUser } from '../users/users.repository';
 import { getAvailableMenuItems } from '../menu/menu.service';
 import { createOrder } from '../orders/orders.service';
+import { createReservation } from '../reservations/reservations.service';
 import type { OrderItem } from '../orders/orders.types';
 import { sendTextMessage, sendListMessage } from '../whatsapp/whatsapp.client';
 import type { Tenant } from '../tenants/tenants.types';
 import { findConversationByPhoneNumber, upsertConversation } from './conversations.repository';
-import { ORDER_ID_PLACEHOLDER, processMessage } from './state-machine';
+import { ORDER_ID_PLACEHOLDER, RESERVATION_ID_PLACEHOLDER, processMessage } from './state-machine';
 import { ConversationState, type Conversation, type ConversationContext, type SideEffect } from './conversations.types';
 
 function buildFallbackConversation(tenantId: number, phoneNumber: string): Conversation {
@@ -17,13 +18,15 @@ function buildFallbackConversation(tenantId: number, phoneNumber: string): Conve
     phone_number: phoneNumber,
     state: ConversationState.INITIAL,
     last_message: null,
+    reservation_draft: null,
     created_at: new Date(),
     updated_at: new Date(),
   };
 }
 
-async function runSideEffects(tenant: Tenant, sideEffects: SideEffect[]): Promise<number | null> {
+async function runSideEffects(tenant: Tenant, sideEffects: SideEffect[]): Promise<{ orderId: number | null; reservationId: number | null }> {
   let createdOrderId: number | null = null;
+  let createdReservationId: number | null = null;
 
   for (const sideEffect of sideEffects) {
     switch (sideEffect.type) {
@@ -63,12 +66,23 @@ async function runSideEffects(tenant: Tenant, sideEffects: SideEffect[]): Promis
         createdOrderId = order.id;
         break;
       }
+      case 'CREATE_RESERVATION': {
+        const reservation = await createReservation(tenant.id, {
+          phone_number: sideEffect.phoneNumber,
+          customer_name: sideEffect.draft.customer_name || 'Guest',
+          party_size: sideEffect.draft.party_size || 1,
+          reserved_at: sideEffect.draft.reserved_at ? new Date(sideEffect.draft.reserved_at) : new Date(),
+          source: 'whatsapp',
+        });
+        createdReservationId = reservation.id;
+        break;
+      }
       default:
         break;
     }
   }
 
-  return createdOrderId;
+  return { orderId: createdOrderId, reservationId: createdReservationId };
 }
 
 export async function processIncomingMessage(
@@ -82,6 +96,7 @@ export async function processIncomingMessage(
   }
 
   const normalizedPhoneNumber = normalizePhoneNumber(phoneNumber);
+  const now = new Date();
 
   const menuItems = await getAvailableMenuItems(tenant.id);
   const existingConversation = await findConversationByPhoneNumber(tenant.id, normalizedPhoneNumber);
@@ -96,25 +111,33 @@ export async function processIncomingMessage(
     conversation,
     menuItems,
     pendingOrder,
+    reservationDraft: conversation.reservation_draft,
     restaurantName: tenant.name,
     menuLink: tenant.menu_link,
+    tenantTimeZone: tenant.timezone,
+    now,
   };
 
   const result = processMessage(conversation.state, messageContent, context);
 
   // users.phone_number es referenciada por FK desde conversations y orders:
   // el UPSERT_USER debe ejecutarse antes de escribir la conversation o la orden.
-  const createdOrderId = await runSideEffects(tenant, result.sideEffects);
+  const { orderId: createdOrderId, reservationId: createdReservationId } = await runSideEffects(tenant, result.sideEffects);
 
   await upsertConversation(tenant.id, {
     phone_number: normalizedPhoneNumber,
     state: result.newState,
     last_message: messageContent,
+    reservation_draft: result.reservationDraft,
   });
 
-  const responseMessage = createdOrderId
-    ? result.responseMessage.replace(ORDER_ID_PLACEHOLDER, `#${createdOrderId}`)
-    : result.responseMessage;
+  let responseMessage = result.responseMessage;
+  if (createdOrderId) {
+    responseMessage = responseMessage.replace(ORDER_ID_PLACEHOLDER, `#${createdOrderId}`);
+  }
+  if (createdReservationId) {
+    responseMessage = responseMessage.replace(RESERVATION_ID_PLACEHOLDER, `#${createdReservationId}`);
+  }
 
   if (tenant.whatsapp_phone_number_id && tenant.whatsapp_access_token) {
     await sendTextMessage(

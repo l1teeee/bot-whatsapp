@@ -12,6 +12,7 @@ import { authPlugin } from './plugins/auth.plugin';
 import { webhooksRoutes } from './modules/webhooks/webhooks.routes';
 import { menuRoutes } from './modules/menu/menu.routes';
 import { ordersRoutes } from './modules/orders/orders.routes';
+import { reservationsRoutes } from './modules/reservations/reservations.routes';
 import { authRoutes } from './modules/auth/auth.routes';
 import { tenantsRoutes } from './modules/tenants/tenants.routes';
 import { apiError } from './shared/types/api-response';
@@ -78,6 +79,7 @@ export function buildApp(): FastifyInstance {
     await scopedApp.register(rateLimit, { max: 120, timeWindow: '1 minute' });
     await scopedApp.register(menuRoutes);
     await scopedApp.register(ordersRoutes);
+    await scopedApp.register(reservationsRoutes);
   });
 
   app.get('/privacy', async (_request, reply) => {

@@ -9,6 +9,7 @@ export interface Tenant {
   whatsapp_phone_number_id: string | null;
   /** Ya descifrado. En la base vive cifrado con AES-256-GCM. */
   whatsapp_access_token: string | null;
+  timezone: string;
   created_at: Date;
   updated_at: Date;
 }
@@ -26,6 +27,10 @@ export const updateTenantSchema = z.object({
   menu_link: z.string().url().nullable().optional(),
   whatsapp_phone_number_id: z.string().min(1).max(64).nullable().optional(),
   whatsapp_access_token: z.string().min(1).nullable().optional(),
+  timezone: z.string().refine(
+    (tz) => Intl.supportedValuesOf('timeZone').includes(tz),
+    { message: 'Invalid timezone' }
+  ).optional(),
 });
 
 export type UpdateTenantInput = z.infer<typeof updateTenantSchema>;
