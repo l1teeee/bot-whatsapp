@@ -36,6 +36,10 @@ export class AppError extends Error {
     return new AppError('CONFLICT', message, 409);
   }
 
+  static integrationNotConfigured(message: string): AppError {
+    return new AppError('INTEGRATION_NOT_CONFIGURED', message, 409);
+  }
+
   static internal(message: string): AppError {
     return new AppError('INTERNAL_ERROR', message, 500);
   }

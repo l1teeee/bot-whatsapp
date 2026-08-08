@@ -10,6 +10,10 @@ export interface Tenant {
   /** Ya descifrado. En la base vive cifrado con AES-256-GCM. */
   whatsapp_access_token: string | null;
   timezone: string;
+  /** Ya descifrado. En la base vive cifrado con AES-256-GCM. Nunca se expone por API. */
+  google_refresh_token: string | null;
+  google_calendar_id: string;
+  google_connected_at: Date | null;
   created_at: Date;
   updated_at: Date;
 }

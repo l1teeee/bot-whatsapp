@@ -3,10 +3,12 @@ import { encryptSecret, decryptSecret } from '../../shared/utils/crypto';
 import type { Tenant, CreateTenantInput, UpdateTenantInput } from './tenants.types';
 
 const COLUMNS = `id, name, slug, menu_link, whatsapp_phone_number_id, whatsapp_access_token, timezone,
+                 google_refresh_token, google_calendar_id, google_connected_at,
                  created_at, updated_at`;
 
 function mapRow(row: Record<string, unknown>): Tenant {
-  const storedToken = row.whatsapp_access_token as string | null;
+  const storedWhatsappToken = row.whatsapp_access_token as string | null;
+  const storedGoogleToken = row.google_refresh_token as string | null;
 
   return {
     id: row.id as number,
@@ -14,8 +16,11 @@ function mapRow(row: Record<string, unknown>): Tenant {
     slug: row.slug as string,
     menu_link: row.menu_link as string | null,
     whatsapp_phone_number_id: row.whatsapp_phone_number_id as string | null,
-    whatsapp_access_token: storedToken ? decryptSecret(storedToken) : null,
+    whatsapp_access_token: storedWhatsappToken ? decryptSecret(storedWhatsappToken) : null,
     timezone: row.timezone as string,
+    google_refresh_token: storedGoogleToken ? decryptSecret(storedGoogleToken) : null,
+    google_calendar_id: (row.google_calendar_id as string) || 'primary',
+    google_connected_at: row.google_connected_at as Date | null,
     created_at: row.created_at as Date,
     updated_at: row.updated_at as Date,
   };
@@ -107,4 +112,19 @@ export async function updateTenantById(id: number, input: UpdateTenantInput): Pr
   );
   const row = result.rows[0];
   return row ? mapRow(row) : null;
+}
+
+export async function saveGoogleRefreshToken(id: number, refreshToken: string): Promise<void> {
+  const encrypted = refreshToken ? encryptSecret(refreshToken) : null;
+  await pool.query(
+    'UPDATE tenants SET google_refresh_token = $1, google_connected_at = NOW(), updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL',
+    [encrypted, id]
+  );
+}
+
+export async function clearGoogleRefreshToken(id: number): Promise<void> {
+  await pool.query(
+    'UPDATE tenants SET google_refresh_token = NULL, google_connected_at = NULL, updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL',
+    [id]
+  );
 }

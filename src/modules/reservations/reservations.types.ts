@@ -19,6 +19,7 @@ export interface Reservation {
   status: ReservationStatus;
   notes: string | null;
   source: 'whatsapp' | 'dashboard';
+  google_event_id: string | null;
   created_at: Date;
   updated_at: Date;
 }

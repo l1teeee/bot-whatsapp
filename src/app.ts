@@ -15,6 +15,7 @@ import { ordersRoutes } from './modules/orders/orders.routes';
 import { reservationsRoutes } from './modules/reservations/reservations.routes';
 import { authRoutes } from './modules/auth/auth.routes';
 import { tenantsRoutes } from './modules/tenants/tenants.routes';
+import { googleRoutes } from './modules/integrations/google/google.routes';
 import { apiError } from './shared/types/api-response';
 
 declare module 'fastify' {
@@ -80,6 +81,7 @@ export function buildApp(): FastifyInstance {
     await scopedApp.register(menuRoutes);
     await scopedApp.register(ordersRoutes);
     await scopedApp.register(reservationsRoutes);
+    await scopedApp.register(googleRoutes);
   });
 
   app.get('/privacy', async (_request, reply) => {

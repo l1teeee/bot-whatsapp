@@ -36,6 +36,15 @@ const envSchema = z.object({
   // Sin definir, solo se permite el registro de la primera cuenta. Definida,
   // habilita el alta de restaurantes nuevos a quien conozca el codigo.
   TENANT_SIGNUP_CODE: z.string().min(8, 'TENANT_SIGNUP_CODE must be at least 8 characters').optional(),
+
+  // Google Calendar: opcionales. Sin ellas, la integracion esta deshabilitada
+  // pero el backend funciona igual.
+  GOOGLE_CLIENT_ID: z.string().min(1).optional(),
+  GOOGLE_CLIENT_SECRET: z.string().min(1).optional(),
+  GOOGLE_REDIRECT_URI: z
+    .string()
+    .url()
+    .default('https://backend-production-ed49.up.railway.app/api/integrations/google/callback'),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -50,5 +59,9 @@ export const env = {
   ...parsed.data,
   CORS_ORIGINS_LIST: parsed.data.CORS_ORIGINS.split(',').map((origin) => origin.trim()),
 };
+
+export function isGoogleConfigured(): boolean {
+  return !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
+}
 
 export type Env = typeof env;

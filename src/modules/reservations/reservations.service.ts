@@ -10,7 +10,13 @@ import {
   updateReservationStatusById,
   insertReservationLog,
   deleteReservation,
+  updateReservationGoogleEventId,
 } from './reservations.repository';
+import {
+  syncReservationOnStatusChange,
+  syncReservationOnUpdate,
+  syncReservationOnDelete,
+} from '../integrations/google/google.service';
 
 export async function createReservation(tenantId: number, input: CreateReservationInput): Promise<Reservation> {
   const now = new Date();
@@ -83,6 +89,16 @@ export async function updateReservation(tenantId: number, id: number, input: Upd
     throw AppError.notFound(`Reservation with id ${id} not found`);
   }
 
+  // fire-and-forget Google Calendar sync for field changes
+  const changedFields: ('reserved_at' | 'party_size' | 'customer_name')[] = [];
+  if (input.reserved_at !== undefined) changedFields.push('reserved_at');
+  if (input.party_size !== undefined) changedFields.push('party_size');
+  if (input.customer_name !== undefined) changedFields.push('customer_name');
+
+  syncReservationOnUpdate(updated, changedFields).catch((err) => {
+    console.error('Google Calendar sync error on update:', err);
+  });
+
   return updated;
 }
 
@@ -99,12 +115,24 @@ export async function updateReservationStatus(tenantId: number, id: number, inpu
     );
   }
 
+  const oldStatus = reservation.status;
   const updatedReservation = await updateReservationStatusById(tenantId, id, input.status, input.notes);
   if (!updatedReservation) {
     throw AppError.notFound(`Reservation with id ${id} not found`);
   }
 
   await insertReservationLog(tenantId, id, input.status, input.notes);
+
+  // fire-and-forget Google Calendar sync
+  syncReservationOnStatusChange(updatedReservation, oldStatus)
+    .then(async (eventId) => {
+      if (eventId) {
+        await updateReservationGoogleEventId(tenantId, id, eventId);
+      }
+    })
+    .catch((err) => {
+      console.error('Google Calendar sync error on status change:', err);
+    });
 
   return updatedReservation;
 }
@@ -116,4 +144,9 @@ export async function removeReservation(tenantId: number, id: number): Promise<v
   }
 
   await deleteReservation(tenantId, id);
+
+  // fire-and-forget Google Calendar sync for logical delete
+  syncReservationOnDelete(reservation).catch((err) => {
+    console.error('Google Calendar sync error on delete:', err);
+  });
 }

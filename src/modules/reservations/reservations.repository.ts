@@ -12,6 +12,7 @@ function mapRow(row: Record<string, unknown>): Reservation {
     status: row.status as ReservationStatus,
     notes: row.notes as string | null,
     source: row.source as 'whatsapp' | 'dashboard',
+    google_event_id: row.google_event_id as string | null,
     created_at: row.created_at as Date,
     updated_at: row.updated_at as Date,
   };
@@ -21,7 +22,7 @@ export async function insertReservation(tenantId: number, input: CreateReservati
   const result = await pool.query(
     `INSERT INTO reservations (tenant_id, phone_number, customer_name, party_size, reserved_at, status, notes, source, created_at, updated_at)
      VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7, NOW(), NOW())
-     RETURNING id, tenant_id, phone_number, customer_name, party_size, reserved_at, status, notes, source, created_at, updated_at`,
+     RETURNING id, tenant_id, phone_number, customer_name, party_size, reserved_at, status, notes, source, google_event_id, created_at, updated_at`,
     [tenantId, input.phone_number || null, input.customer_name, input.party_size, input.reserved_at, input.notes || null, input.source]
   );
 
@@ -30,7 +31,7 @@ export async function insertReservation(tenantId: number, input: CreateReservati
 
 export async function findReservationById(tenantId: number, id: number): Promise<Reservation | null> {
   const result = await pool.query(
-    'SELECT id, tenant_id, phone_number, customer_name, party_size, reserved_at, status, notes, source, created_at, updated_at FROM reservations WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL',
+    'SELECT id, tenant_id, phone_number, customer_name, party_size, reserved_at, status, notes, source, google_event_id, created_at, updated_at FROM reservations WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL',
     [tenantId, id]
   );
 
@@ -91,7 +92,7 @@ export async function findReservations(tenantId: number, query: ListReservations
   const total = parseInt(countResult.rows[0].count, 10);
 
   const reservationsResult = await pool.query(
-    `SELECT id, tenant_id, phone_number, customer_name, party_size, reserved_at, status, notes, source, created_at, updated_at
+    `SELECT id, tenant_id, phone_number, customer_name, party_size, reserved_at, status, notes, source, google_event_id, created_at, updated_at
      FROM reservations ${whereClause}
      ORDER BY reserved_at ASC
      LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
@@ -136,7 +137,7 @@ export async function updateReservationById(tenantId: number, id: number, input:
 
   const result = await pool.query(
     `UPDATE reservations SET ${updates.join(', ')} WHERE tenant_id = $${i} AND id = $${i + 1} AND deleted_at IS NULL
-     RETURNING id, tenant_id, phone_number, customer_name, party_size, reserved_at, status, notes, source, created_at, updated_at`,
+     RETURNING id, tenant_id, phone_number, customer_name, party_size, reserved_at, status, notes, source, google_event_id, created_at, updated_at`,
     values
   );
 
@@ -149,7 +150,7 @@ export async function updateReservationStatusById(tenantId: number, id: number, 
   const result = await pool.query(
     `UPDATE reservations SET status = $1, notes = COALESCE($2, notes), updated_at = NOW()
      WHERE tenant_id = $3 AND id = $4 AND deleted_at IS NULL
-     RETURNING id, tenant_id, phone_number, customer_name, party_size, reserved_at, status, notes, source, created_at, updated_at`,
+     RETURNING id, tenant_id, phone_number, customer_name, party_size, reserved_at, status, notes, source, google_event_id, created_at, updated_at`,
     [status, notes || null, tenantId, id]
   );
 
@@ -188,4 +189,15 @@ export async function deleteReservation(tenantId: number, reservationId: number)
   } finally {
     client.release();
   }
+}
+
+export async function updateReservationGoogleEventId(
+  tenantId: number,
+  reservationId: number,
+  googleEventId: string
+): Promise<void> {
+  await pool.query(
+    'UPDATE reservations SET google_event_id = $1, updated_at = NOW() WHERE tenant_id = $2 AND id = $3 AND deleted_at IS NULL',
+    [googleEventId, tenantId, reservationId]
+  );
 }
