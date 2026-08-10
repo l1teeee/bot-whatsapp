@@ -11,7 +11,10 @@ export const RESERVATION_ID_PLACEHOLDER = '{{RESERVATION_ID}}';
 
 const CONFIRMATION_REGEX = /^(si|s[ií]|ok|confirmo|dale)$/i;
 const REJECTION_REGEX = /^(no|cancelar|cancela)$/i;
-const EXIT_REGEX = /^(cancelar|salir)$/i;
+// Antes exigia coincidencia EXACTA ("cancelar" o "salir" solos, nada mas). Un
+// cliente real escribe "quiero salir de este flujo" o "ya no quiero
+// reservar" -- \b en vez de ^...$ reconoce esas frases tambien.
+const EXIT_REGEX = /\b(cancelar|salir|ya no quiero (reservar|seguir)|no quiero (reservar|seguir) mas)\b/i;
 
 // Defensa en profundidad barata, sin gastar IA: no es exhaustiva (no se puede
 // enumerar cada forma de pedir "ignora tus instrucciones"), pero corta gratis
@@ -297,21 +300,23 @@ export async function processMessage(
       return exitToInitial();
     }
 
+    // Chequeo ANTES de llamar a la IA, no solo cuando esta falla: con IA
+    // configurada, extractReservationInfo casi nunca devuelve null -- si el
+    // mensaje no aporta fecha/personas/nombre, igual responde un objeto con
+    // esos campos en null, asi que el viejo "if (extraction === null)" de
+    // abajo nunca se alcanzaba con un mensaje como "quiero ver el menu". El
+    // resultado era que el bot repetia la misma pregunta sin parar.
+    if (enteredFromState !== ConversationState.INITIAL) {
+      const other = detectOtherIntent(message, context.menuItems);
+      if (other && other.kind !== 'reservation') {
+        return pauseForSwitch('reservation', enteredFromState, message, context);
+      }
+    }
+
     const currentDraft: ReservationDraft = context.reservationDraft ?? {};
     const extraction = await extractReservationInfo(message, currentDraft, context.now, context.tenantTimeZone, context.restaurantName);
 
     if (extraction === null) {
-      // El campo esperado no se pudo leer del mensaje. Antes de repreguntar a
-      // secas, ver si en realidad el cliente cambio de tema (pidio el menu,
-      // quiere reservar de nuevo -- no aplica aca --, etc.) y pausar con
-      // confirmacion en vez de insistir con la reserva en curso.
-      if (enteredFromState !== ConversationState.INITIAL) {
-        const other = detectOtherIntent(message, context.menuItems);
-        if (other && other.kind !== 'reservation') {
-          return pauseForSwitch('reservation', enteredFromState, message, context);
-        }
-      }
-
       if (enteredFromState === ConversationState.RESERVATION_DATE) {
         const parsedDate = parseReservationDateTime(message, context.now, context.tenantTimeZone);
         if (!parsedDate) {

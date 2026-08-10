@@ -194,3 +194,58 @@ describe('Reservation collector cuando la IA no responde (extractReservationInfo
     expect(result.reservationDraft?.reserved_at).toBeDefined();
   });
 });
+
+describe('Cambio de tema a mitad de reserva, con IA configurada y funcionando', () => {
+  const menuItemsWithLink: MenuItem[] = [
+    { id: 1, tenant_id: 1, name: 'Hamburguesa', description: null, price: 8, category: 'comida', available: true, created_at: now },
+  ];
+
+  // Reproduce el bug reportado: con OPENAI_API_KEY configurada,
+  // extractReservationInfo NUNCA devuelve null para un mensaje real -- si no
+  // aporta fecha/personas/nombre, igual responde un objeto con esos campos
+  // en null. El chequeo de "otra intencion" (detectOtherIntent) viejo vivia
+  // dentro de "if (extraction === null)", asi que jamas se alcanzaba y el
+  // bot repetia la pregunta de fecha sin parar.
+  it('"quiero ver el menu" a mitad de RESERVATION_DATE pausa con SWITCH_CONFIRM, sin usar la extraccion de la IA', async () => {
+    mockedExtract.mockResolvedValueOnce({
+      reserved_at: null,
+      party_size: null,
+      customer_name: null,
+      special_requests: null,
+    });
+
+    const result = await processMessage(
+      ConversationState.RESERVATION_DATE,
+      'quiero ver el menu',
+      contextWith({ reservationDraft: {}, menuItems: menuItemsWithLink, menuLink: 'https://menu.example.com' }),
+    );
+
+    expect(result.newState).toBe(ConversationState.SWITCH_CONFIRM);
+    expect(result.pendingSwitch?.kind).toBe('reservation');
+    // No deberia haber llegado a llamar la IA: se detecta antes.
+    expect(mockedExtract).not.toHaveBeenCalled();
+  });
+
+  it('"quiero salir de este flujo" sale directo a INITIAL sin llamar a la IA', async () => {
+    const result = await processMessage(
+      ConversationState.RESERVATION_PARTY,
+      'quiero salir de este flujo',
+      contextWith({ reservationDraft: { reserved_at: '2025-08-16T20:00:00.000Z' } }),
+    );
+
+    expect(result.newState).toBe(ConversationState.INITIAL);
+    expect(result.reservationDraft).toBeNull();
+    expect(mockedExtract).not.toHaveBeenCalled();
+  });
+
+  it('"ya no quiero reservar" tambien sale a INITIAL', async () => {
+    const result = await processMessage(
+      ConversationState.RESERVATION_NAME,
+      'ya no quiero reservar',
+      contextWith({ reservationDraft: { reserved_at: '2025-08-16T20:00:00.000Z', party_size: 4 } }),
+    );
+
+    expect(result.newState).toBe(ConversationState.INITIAL);
+    expect(mockedExtract).not.toHaveBeenCalled();
+  });
+});
