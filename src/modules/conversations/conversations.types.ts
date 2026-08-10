@@ -21,6 +21,20 @@ export interface ReservationDraft {
   special_requests?: string;
 }
 
+export interface OrderDraftItem {
+  menu_item_id: number;
+  quantity: number;
+}
+
+// Sin name/unit_price a proposito: se resuelve siempre contra menuItems
+// fresco de ese turno (resolveOrderDraft en order-parser.ts), nunca se cachea
+// un precio en la conversacion. Asi un cambio de precio/disponibilidad a
+// mitad de charla se detecta en vez de arrastrarse en silencio.
+export interface OrderDraft {
+  items: OrderDraftItem[];
+  notes?: string;
+}
+
 export interface Conversation {
   id: number;
   tenant_id: number;
@@ -28,6 +42,7 @@ export interface Conversation {
   state: ConversationState;
   last_message: string | null;
   reservation_draft: ReservationDraft | null;
+  order_draft: OrderDraft | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -37,6 +52,7 @@ export interface UpsertConversationInput {
   state: ConversationState;
   last_message: string;
   reservation_draft?: ReservationDraft | null;
+  order_draft?: OrderDraft | null;
 }
 
 export interface ConversationContext {
@@ -44,6 +60,7 @@ export interface ConversationContext {
   menuItems: MenuItem[];
   pendingOrder: ParsedItem[] | null;
   reservationDraft: ReservationDraft | null;
+  orderDraft: OrderDraft | null;
   restaurantName: string;
   menuLink: string | null;
   tenantTimeZone: string;
@@ -54,7 +71,7 @@ export type SideEffect =
   | { type: 'UPSERT_USER'; phoneNumber: string }
   | { type: 'SEND_TEXT'; phoneNumber: string; message: string }
   | { type: 'SEND_MENU'; phoneNumber: string; items: MenuItem[] }
-  | { type: 'CREATE_ORDER'; phoneNumber: string; items: ParsedItem[] }
+  | { type: 'CREATE_ORDER'; phoneNumber: string; items: OrderDraftItem[]; notes?: string }
   | { type: 'CREATE_RESERVATION'; phoneNumber: string; draft: ReservationDraft };
 
 export interface StateMachineResult {
@@ -63,4 +80,5 @@ export interface StateMachineResult {
   sideEffects: SideEffect[];
   pendingOrder: ParsedItem[] | null;
   reservationDraft: ReservationDraft | null;
+  orderDraft: OrderDraft | null;
 }

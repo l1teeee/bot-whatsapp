@@ -2,12 +2,17 @@ import { AppError } from '../../shared/errors/app-error';
 import type { MenuItem, CreateMenuItemInput, UpdateMenuItemInput } from './menu.types';
 import {
   findAvailableMenuItems,
+  findMenuItemsByIds,
   insertMenuItem,
   updateMenuItemById,
 } from './menu.repository';
 
 export async function getAvailableMenuItems(tenantId: number): Promise<MenuItem[]> {
   return findAvailableMenuItems(tenantId);
+}
+
+export async function getMenuItemsByIds(tenantId: number, ids: number[]): Promise<MenuItem[]> {
+  return findMenuItemsByIds(tenantId, ids);
 }
 
 export async function createMenuItem(tenantId: number, input: CreateMenuItemInput): Promise<MenuItem> {

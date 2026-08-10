@@ -1,5 +1,6 @@
 import { isOpenAiConfigured } from '../../../config/env';
 import { chatCompletionJson } from './openai.client';
+import { buildGuardrailPreamble } from './prompt-guardrails';
 import type { OpenAiChatMessage, ReservationExtraction } from './openai.types';
 import type { ReservationDraft } from '../../conversations/conversations.types';
 
@@ -17,7 +18,7 @@ function formatNowForPrompt(now: Date, timeZone: string): string {
   return dtf.format(now);
 }
 
-function buildPrompt(message: string, draft: ReservationDraft, now: Date, timeZone: string): OpenAiChatMessage[] {
+function buildPrompt(message: string, draft: ReservationDraft, now: Date, timeZone: string, restaurantName: string): OpenAiChatMessage[] {
   const knownFields = {
     reserved_at: draft.reserved_at ?? null,
     party_size: draft.party_size ?? null,
@@ -25,7 +26,9 @@ function buildPrompt(message: string, draft: ReservationDraft, now: Date, timeZo
     special_requests: draft.special_requests ?? null,
   };
 
-  const systemPrompt = `Extraes datos de una reserva de restaurante a partir de mensajes de WhatsApp en espanol.
+  const systemPrompt = `${buildGuardrailPreamble(restaurantName)}
+
+Extraes datos de una reserva de restaurante a partir de mensajes de WhatsApp en espanol.
 
 Ahora mismo es: ${formatNowForPrompt(now, timeZone)} (zona horaria ${timeZone}).
 
@@ -85,14 +88,15 @@ export async function extractReservationInfo(
   message: string,
   draft: ReservationDraft,
   now: Date,
-  timeZone: string
+  timeZone: string,
+  restaurantName: string
 ): Promise<ReservationExtraction | null> {
   if (!isOpenAiConfigured()) {
     return null;
   }
 
   try {
-    const content = await chatCompletionJson(buildPrompt(message, draft, now, timeZone));
+    const content = await chatCompletionJson(buildPrompt(message, draft, now, timeZone, restaurantName));
     const parsed = JSON.parse(content);
     return normalize(parsed);
   } catch (error) {

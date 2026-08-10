@@ -52,7 +52,10 @@ const baseConversation: Conversation = {
 
 describe('processMessage', () => {
   describe('INITIAL state', () => {
-    it('transitions to MENU_SENT', async () => {
+    // El menu se manda en la misma transicion que antes solo entraba a
+    // MENU_SENT (fold): ya no hace falta un segundo mensaje de relleno para
+    // que el cliente reciba el menu real.
+    it('transitions to TAKING_ORDER and sends menu', async () => {
       const context: ConversationContext = {
         conversation: baseConversation,
         menuItems,
@@ -63,9 +66,10 @@ describe('processMessage', () => {
 
       const result = await processMessage(ConversationState.INITIAL, 'Hola', context);
 
-      expect(result.newState).toBe(ConversationState.MENU_SENT);
-      expect(result.sideEffects).toHaveLength(1);
+      expect(result.newState).toBe(ConversationState.TAKING_ORDER);
+      expect(result.sideEffects).toHaveLength(2);
       expect(result.sideEffects[0]!.type).toBe('UPSERT_USER');
+      expect(result.sideEffects[1]!.type).toBe('SEND_MENU');
     });
 
     it('includes restaurant name in response', async () => {
@@ -83,30 +87,17 @@ describe('processMessage', () => {
     });
   });
 
-  describe('MENU_SENT state', () => {
-    it('transitions to TAKING_ORDER', async () => {
+  describe('MENU_SENT state (valor viejo del enum, recuperacion tras deploy)', () => {
+    it('se trata como TAKING_ORDER: matchea productos si el mensaje ya los trae', async () => {
       const context: ConversationContext = {
         conversation: { ...baseConversation, state: ConversationState.MENU_SENT },
         menuItems,
         pendingOrder: null,
       };
 
-      const result = await processMessage(ConversationState.MENU_SENT, 'Ok', context);
+      const result = await processMessage(ConversationState.MENU_SENT, '2 hamburguesas', context);
 
-      expect(result.newState).toBe(ConversationState.TAKING_ORDER);
-    });
-
-    it('sends menu in side effects', async () => {
-      const context: ConversationContext = {
-        conversation: { ...baseConversation, state: ConversationState.MENU_SENT },
-        menuItems,
-        pendingOrder: null,
-      };
-
-      const result = await processMessage(ConversationState.MENU_SENT, 'Ok', context);
-
-      expect(result.sideEffects).toHaveLength(1);
-      expect(result.sideEffects[0]!.type).toBe('SEND_MENU');
+      expect(result.newState).toBe(ConversationState.CONFIRMING);
     });
   });
 

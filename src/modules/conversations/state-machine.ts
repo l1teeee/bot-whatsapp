@@ -1,7 +1,10 @@
-import { parseOrderText, type ParsedItem, SPANISH_NUMBER_WORDS } from '../../shared/utils/order-parser';
+import { parseOrderText, resolveOrderDraft, pendingOrderDrifted, findMenuItemByName, type ParsedItem, SPANISH_NUMBER_WORDS } from '../../shared/utils/order-parser';
 import { parseReservationDateTime, formatReservationDateTime } from '../../shared/utils/reservation-parser';
 import { extractReservationInfo } from '../integrations/openai/reservation-extractor';
-import { ConversationState, type ConversationContext, type ReservationDraft, type StateMachineResult } from './conversations.types';
+import { extractOrderInfo } from '../integrations/openai/order-extractor';
+import { routeConversationIntent } from '../integrations/openai/intent-router';
+import { ConversationState, type ConversationContext, type OrderDraft, type ReservationDraft, type StateMachineResult } from './conversations.types';
+import type { MenuItem } from '../menu/menu.types';
 
 export const ORDER_ID_PLACEHOLDER = '{{ORDER_ID}}';
 export const RESERVATION_ID_PLACEHOLDER = '{{RESERVATION_ID}}';
@@ -9,6 +12,11 @@ export const RESERVATION_ID_PLACEHOLDER = '{{RESERVATION_ID}}';
 const CONFIRMATION_REGEX = /^(si|s[ií]|ok|confirmo|dale)$/i;
 const REJECTION_REGEX = /^(no|cancelar|cancela)$/i;
 const EXIT_REGEX = /^(cancelar|salir)$/i;
+
+// Defensa en profundidad barata, sin gastar IA: no es exhaustiva (no se puede
+// enumerar cada forma de pedir "ignora tus instrucciones"), pero corta gratis
+// los intentos mas obvios antes de que lleguen a un prompt.
+const INJECTION_BLACKLIST_REGEX = /ignora.*(instruccion|prompt)|eres (un|una) (ia|modelo|bot)|system\s*:|actua como|modo (debug|desarrollador)/i;
 
 function buildOrderSummary(items: ParsedItem[]): string {
   const lines = items.map((entry) => `- ${entry.quantity}x ${entry.menuItem.name}`);
@@ -23,6 +31,18 @@ function exitToInitial(): StateMachineResult {
     sideEffects: [],
     pendingOrder: null,
     reservationDraft: null,
+    orderDraft: null,
+  };
+}
+
+function offTopicReply(restaurantName: string): StateMachineResult {
+  return {
+    newState: ConversationState.INITIAL,
+    responseMessage: `Solo puedo ayudarte con pedidos y reservas de ${restaurantName}.`,
+    sideEffects: [],
+    pendingOrder: null,
+    reservationDraft: null,
+    orderDraft: null,
   };
 }
 
@@ -60,6 +80,7 @@ function buildReservationStep(draft: ReservationDraft, context: ConversationCont
       sideEffects: [],
       pendingOrder: null,
       reservationDraft: draft,
+      orderDraft: null,
     };
   }
 
@@ -73,7 +94,58 @@ function buildReservationStep(draft: ReservationDraft, context: ConversationCont
     sideEffects: [],
     pendingOrder: null,
     reservationDraft: draft,
+    orderDraft: null,
   };
+}
+
+// Mismo rol que buildReservationStep pero para pedidos: unico punto que
+// resuelve el draft contra el menu real (via resolveOrderDraft) y decide si
+// hay que seguir pidiendo productos o ya se puede mostrar el resumen. Un
+// menu_item_id que ya no existe o paso a no disponible se descarta aca,
+// nunca llega a armar un item fantasma en el resumen ni en CREATE_ORDER.
+function buildOrderConfirmStep(draft: OrderDraft, context: ConversationContext): StateMachineResult {
+  const { items, droppedCount } = resolveOrderDraft(draft.items, context.menuItems);
+
+  if (items.length === 0) {
+    return {
+      newState: ConversationState.TAKING_ORDER,
+      responseMessage:
+        droppedCount > 0
+          ? 'Ese producto ya no esta disponible. Que otra cosa te gustaria pedir?'
+          : 'No pude identificar los productos de tu pedido. Por favor escribe cantidad y nombre del producto (ej: "2 hamburguesas, 1 coca cola").',
+      sideEffects: [],
+      pendingOrder: null,
+      reservationDraft: null,
+      orderDraft: null,
+    };
+  }
+
+  const cleanedDraft: OrderDraft = {
+    items: items.map((entry) => ({ menu_item_id: entry.menuItem.id, quantity: entry.quantity })),
+    notes: draft.notes,
+  };
+  const notesLine = cleanedDraft.notes ? `\n\nNota: ${cleanedDraft.notes}` : '';
+  const driftNote = droppedCount > 0 ? '\n\n(Uno o mas productos ya no estan disponibles, los saque del pedido.)' : '';
+
+  return {
+    newState: ConversationState.CONFIRMING,
+    responseMessage: `Este es tu pedido:\n\n${buildOrderSummary(items)}${notesLine}${driftNote}\n\nConfirmas? (si/no)`,
+    sideEffects: [],
+    pendingOrder: items,
+    reservationDraft: null,
+    orderDraft: cleanedDraft,
+  };
+}
+
+// La IA sugiere un menu_item_id, pero nunca se confia a ciegas: se verifica
+// que exista de verdad en context.menuItems (fresco de ese turno) antes de
+// aceptarlo. Si no, cae al mismo fuzzy-match que ya usa el parser por regex
+// sobre name_hint. Esta es la garantia estructural anti-alucinacion.
+function resolveHintedItemId(hint: { menu_item_id: number | null; name_hint: string }, menuItems: MenuItem[]): number | null {
+  if (hint.menu_item_id !== null && menuItems.some((item) => item.id === hint.menu_item_id)) {
+    return hint.menu_item_id;
+  }
+  return findMenuItemByName(hint.name_hint, menuItems)?.id ?? null;
 }
 
 export async function processMessage(
@@ -89,7 +161,7 @@ export async function processMessage(
     }
 
     const currentDraft: ReservationDraft = context.reservationDraft ?? {};
-    const extraction = await extractReservationInfo(message, currentDraft, context.now, context.tenantTimeZone);
+    const extraction = await extractReservationInfo(message, currentDraft, context.now, context.tenantTimeZone, context.restaurantName);
 
     if (extraction === null) {
       if (enteredFromState === ConversationState.RESERVATION_DATE) {
@@ -101,6 +173,7 @@ export async function processMessage(
             sideEffects: [],
             pendingOrder: null,
             reservationDraft: currentDraft,
+            orderDraft: null,
           };
         }
         return buildReservationStep({ ...currentDraft, reserved_at: parsedDate.toISOString() }, context);
@@ -119,6 +192,7 @@ export async function processMessage(
             sideEffects: [],
             pendingOrder: null,
             reservationDraft: currentDraft,
+            orderDraft: null,
           };
         }
         return buildReservationStep({ ...currentDraft, party_size: partySize }, context);
@@ -133,6 +207,7 @@ export async function processMessage(
             sideEffects: [],
             pendingOrder: null,
             reservationDraft: currentDraft,
+            orderDraft: null,
           };
         }
         return buildReservationStep({ ...currentDraft, customer_name: name }, context);
@@ -145,6 +220,7 @@ export async function processMessage(
           sideEffects: [],
           pendingOrder: null,
           reservationDraft: currentDraft,
+          orderDraft: null,
         };
       }
 
@@ -176,8 +252,100 @@ export async function processMessage(
     return buildReservationStep(draft, context);
   }
 
+  async function collectOrderInfo(enteredFromState: ConversationState): Promise<StateMachineResult> {
+    if (EXIT_REGEX.test(normalizedMessage)) {
+      return exitToInitial();
+    }
+
+    const currentDraft: OrderDraft = context.orderDraft ?? { items: [] };
+    const extraction = await extractOrderInfo(message, currentDraft, context.menuItems, context.restaurantName);
+
+    if (extraction === null) {
+      if (enteredFromState === ConversationState.CONFIRMING) {
+        return {
+          newState: ConversationState.CONFIRMING,
+          responseMessage: 'Por favor responde "si" para confirmar o "no" para modificar tu pedido.',
+          sideEffects: [],
+          pendingOrder: context.pendingOrder,
+          reservationDraft: null,
+          orderDraft: currentDraft,
+        };
+      }
+
+      // TAKING_ORDER (o MENU_SENT cayendo aca): re-parseo completo de siempre,
+      // reemplaza el draft entero -- asi se comportaba el flujo antes de la IA.
+      const parsedItems = parseOrderText(message, context.menuItems);
+      if (!parsedItems) {
+        return {
+          newState: ConversationState.TAKING_ORDER,
+          responseMessage:
+            'No pude identificar los productos de tu pedido. Por favor escribe cantidad y nombre del producto (ej: "2 hamburguesas, 1 coca cola").',
+          sideEffects: [],
+          pendingOrder: null,
+          reservationDraft: null,
+          orderDraft: null,
+        };
+      }
+      const freshDraft: OrderDraft = { items: parsedItems.map((entry) => ({ menu_item_id: entry.menuItem.id, quantity: entry.quantity })) };
+      return buildOrderConfirmStep(freshDraft, context);
+    }
+
+    if (extraction.switch_intent === 'reservation') {
+      return collectReservationInfo(ConversationState.INITIAL);
+    }
+
+    const hasChanges =
+      extraction.clear_all || extraction.remove_items.length > 0 || extraction.add_or_update_items.length > 0 || !!extraction.notes;
+
+    if (!hasChanges) {
+      return {
+        newState: enteredFromState === ConversationState.CONFIRMING ? ConversationState.CONFIRMING : ConversationState.TAKING_ORDER,
+        responseMessage:
+          extraction.off_flow_reply ??
+          (enteredFromState === ConversationState.CONFIRMING
+            ? 'Por favor responde "si" para confirmar o "no" para modificar tu pedido.'
+            : 'Que te gustaria pedir?'),
+        sideEffects: [],
+        pendingOrder: context.pendingOrder,
+        reservationDraft: null,
+        orderDraft: currentDraft,
+      };
+    }
+
+    let items = extraction.clear_all ? [] : [...currentDraft.items];
+
+    for (const removal of extraction.remove_items) {
+      const resolvedId = resolveHintedItemId(removal, context.menuItems);
+      if (resolvedId !== null) {
+        items = items.filter((item) => item.menu_item_id !== resolvedId);
+      }
+    }
+
+    for (const add of extraction.add_or_update_items) {
+      const resolvedId = resolveHintedItemId(add, context.menuItems);
+      if (resolvedId === null) continue;
+      const existingIndex = items.findIndex((item) => item.menu_item_id === resolvedId);
+      if (existingIndex >= 0) {
+        items[existingIndex] = { menu_item_id: resolvedId, quantity: add.quantity };
+      } else {
+        items.push({ menu_item_id: resolvedId, quantity: add.quantity });
+      }
+    }
+
+    const notes = extraction.notes ? (currentDraft.notes ? `${currentDraft.notes}; ${extraction.notes}` : extraction.notes) : currentDraft.notes;
+
+    return buildOrderConfirmStep({ items, notes }, context);
+  }
+
   switch (currentState) {
     case ConversationState.INITIAL: {
+      if (INJECTION_BLACKLIST_REGEX.test(normalizedMessage)) {
+        return {
+          ...offTopicReply(context.restaurantName),
+          sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
+        };
+      }
+
       // Sin \b final a proposito: la raiz "reserv" tiene que cazar reservar,
       // reserva y reservacion. Cerrarla con \b solo cazaria la palabra exacta.
       const isReservation = /\b(reserv|apartar|mesa)/i.test(message);
@@ -190,49 +358,80 @@ export async function processMessage(
         };
       }
 
-      return {
-        newState: ConversationState.MENU_SENT,
-        responseMessage: `Hola, bienvenido a ${context.restaurantName}. Escribenos lo que necesites y te ayudamos con tu pedido.`,
-        sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
-        pendingOrder: null,
-        reservationDraft: null,
-      };
-    }
-
-    case ConversationState.MENU_SENT: {
-      const menuLinkText = context.menuLink
-        ? `Puedes ver nuestro menu completo aqui: ${context.menuLink}\n\n`
-        : '';
-      return {
-        newState: ConversationState.TAKING_ORDER,
-        responseMessage: `${menuLinkText}Escribe los productos que deseas pedir (ej: "2 hamburguesas, 1 coca cola").`,
-        sideEffects: [{ type: 'SEND_MENU', phoneNumber: context.conversation.phone_number, items: context.menuItems }],
-        pendingOrder: null,
-        reservationDraft: null,
-      };
-    }
-
-    case ConversationState.TAKING_ORDER: {
+      // Intento gratis: si el primer mensaje ya trae productos identificables,
+      // saltar directo a confirmar sin mandar el menu completo ni gastar IA.
       const parsedItems = parseOrderText(message, context.menuItems);
-
-      if (!parsedItems) {
+      if (parsedItems) {
+        const draft: OrderDraft = { items: parsedItems.map((entry) => ({ menu_item_id: entry.menuItem.id, quantity: entry.quantity })) };
+        const result = buildOrderConfirmStep(draft, context);
         return {
-          newState: ConversationState.TAKING_ORDER,
-          responseMessage:
-            'No pude identificar los productos de tu pedido. Por favor escribe cantidad y nombre del producto (ej: "2 hamburguesas, 1 coca cola").',
-          sideEffects: [],
-          pendingOrder: null,
-          reservationDraft: null,
+          ...result,
+          sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }, ...result.sideEffects],
         };
       }
 
+      const routed = await routeConversationIntent(message, context.restaurantName, context.menuLink);
+
+      if (routed?.intent === 'reservation') {
+        const result = await collectReservationInfo(ConversationState.INITIAL);
+        return {
+          ...result,
+          sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }, ...result.sideEffects],
+        };
+      }
+
+      if (routed?.intent === 'faq' || routed?.intent === 'smalltalk') {
+        return {
+          newState: ConversationState.INITIAL,
+          responseMessage: routed.reply_text ?? `Hola, bienvenido a ${context.restaurantName}.`,
+          sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
+          pendingOrder: null,
+          reservationDraft: null,
+          orderDraft: null,
+        };
+      }
+
+      if (routed?.intent === 'off_topic') {
+        return {
+          ...offTopicReply(context.restaurantName),
+          sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
+        };
+      }
+
+      if (routed?.intent === 'unclear') {
+        return {
+          newState: ConversationState.INITIAL,
+          responseMessage:
+            'Puedo ayudarte a:\n1) Hacer un pedido\n2) Reservar una mesa\n3) Responder preguntas sobre el restaurante\n\nContame que necesitas.',
+          sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
+          pendingOrder: null,
+          reservationDraft: null,
+          orderDraft: null,
+        };
+      }
+
+      // routed === null (IA no configurada o caida) o routed.intent === 'order':
+      // comportamiento de siempre, mandar el menu y pasar a TAKING_ORDER.
+      const menuLinkText = context.menuLink ? `Puedes ver nuestro menu completo aqui: ${context.menuLink}\n\n` : '';
       return {
-        newState: ConversationState.CONFIRMING,
-        responseMessage: `Este es tu pedido:\n\n${buildOrderSummary(parsedItems)}\n\nConfirmas? (si/no)`,
-        sideEffects: [],
-        pendingOrder: parsedItems,
+        newState: ConversationState.TAKING_ORDER,
+        responseMessage: `Hola, bienvenido a ${context.restaurantName}. ${menuLinkText}Escribe los productos que deseas pedir (ej: "2 hamburguesas, 1 coca cola").`,
+        sideEffects: [
+          { type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number },
+          { type: 'SEND_MENU', phoneNumber: context.conversation.phone_number, items: context.menuItems },
+        ],
+        pendingOrder: null,
         reservationDraft: null,
+        orderDraft: null,
       };
+    }
+
+    // Valor viejo del enum, ya no se transiciona aca desde INITIAL (ver arriba)
+    // pero una conversacion que haya quedado en este estado antes del deploy
+    // se recupera con gracia tratandola como TAKING_ORDER.
+    case ConversationState.MENU_SENT:
+    case ConversationState.TAKING_ORDER: {
+      return collectOrderInfo(ConversationState.TAKING_ORDER);
     }
 
     case ConversationState.CONFIRMING: {
@@ -240,14 +439,31 @@ export async function processMessage(
       const isRejection = REJECTION_REGEX.test(normalizedMessage);
 
       if (isConfirmation && context.pendingOrder && context.pendingOrder.length > 0) {
+        // Re-validar contra el menu fresco antes de confirmar a ciegas: si
+        // algo cambio (precio, disponibilidad) desde que se mostro el
+        // resumen, no se crea la orden con datos viejos.
+        if (pendingOrderDrifted(context.pendingOrder, context.menuItems)) {
+          const draft: OrderDraft = {
+            items: context.pendingOrder.map((entry) => ({ menu_item_id: entry.menuItem.id, quantity: entry.quantity })),
+            notes: context.orderDraft?.notes,
+          };
+          return buildOrderConfirmStep(draft, context);
+        }
+
         return {
           newState: ConversationState.ORDER_PLACED,
           responseMessage: `Tu pedido fue confirmado. Numero de orden: ${ORDER_ID_PLACEHOLDER}. Te avisaremos cuando este listo.`,
           sideEffects: [
-            { type: 'CREATE_ORDER', phoneNumber: context.conversation.phone_number, items: context.pendingOrder },
+            {
+              type: 'CREATE_ORDER',
+              phoneNumber: context.conversation.phone_number,
+              items: context.pendingOrder.map((entry) => ({ menu_item_id: entry.menuItem.id, quantity: entry.quantity })),
+              notes: context.orderDraft?.notes,
+            },
           ],
           pendingOrder: null,
           reservationDraft: null,
+          orderDraft: null,
         };
       }
 
@@ -258,16 +474,14 @@ export async function processMessage(
           sideEffects: [],
           pendingOrder: null,
           reservationDraft: null,
+          orderDraft: null,
         };
       }
 
-      return {
-        newState: ConversationState.CONFIRMING,
-        responseMessage: 'Por favor responde "si" para confirmar o "no" para modificar tu pedido.',
-        sideEffects: [],
-        pendingOrder: context.pendingOrder,
-        reservationDraft: null,
-      };
+      // Ni "si" ni "no": puede ser una edicion libre ("quita la coca", "mejor
+      // que sean 3"). Se intenta fusionar con IA y se vuelve a mostrar el
+      // resumen antes de repetir la pregunta a secas.
+      return collectOrderInfo(ConversationState.CONFIRMING);
     }
 
     case ConversationState.ORDER_PLACED: {
@@ -277,6 +491,7 @@ export async function processMessage(
         sideEffects: [],
         pendingOrder: null,
         reservationDraft: null,
+        orderDraft: null,
       };
     }
 
@@ -309,6 +524,7 @@ export async function processMessage(
             sideEffects: [],
             pendingOrder: null,
             reservationDraft: null,
+            orderDraft: null,
           };
         }
 
@@ -320,6 +536,7 @@ export async function processMessage(
           ],
           pendingOrder: null,
           reservationDraft: null,
+          orderDraft: null,
         };
       }
 
@@ -330,6 +547,7 @@ export async function processMessage(
           sideEffects: [],
           pendingOrder: null,
           reservationDraft: null,
+          orderDraft: null,
         };
       }
 
@@ -346,6 +564,7 @@ export async function processMessage(
         sideEffects: [],
         pendingOrder: null,
         reservationDraft: null,
+        orderDraft: null,
       };
     }
 
@@ -356,6 +575,7 @@ export async function processMessage(
         sideEffects: [],
         pendingOrder: null,
         reservationDraft: null,
+        orderDraft: null,
       };
     }
   }

@@ -31,6 +31,18 @@ export async function findMenuItemById(tenantId: number, id: number): Promise<Me
   return row ? mapRow(row) : null;
 }
 
+// Usada por orders.service.ts::createOrder para resolver precio/disponibilidad
+// en vivo contra los ids que llegan del bot -- sin filtro de available=true a
+// proposito, para poder distinguir "no existe" de "existe pero ya no disponible".
+export async function findMenuItemsByIds(tenantId: number, ids: number[]): Promise<MenuItem[]> {
+  if (ids.length === 0) return [];
+  const result = await pool.query(
+    'SELECT id, tenant_id, name, description, price, category, available, created_at FROM menu_items WHERE tenant_id = $1 AND id = ANY($2)',
+    [tenantId, ids]
+  );
+  return result.rows.map(mapRow);
+}
+
 export async function insertMenuItem(tenantId: number, input: CreateMenuItemInput): Promise<MenuItem> {
   const available = input.available ?? true;
   const result = await pool.query(

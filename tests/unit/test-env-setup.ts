@@ -12,7 +12,9 @@ process.env.APP_URL = 'http://localhost:3000';
 process.env.JWT_SECRET = 'test_jwt_secret_with_at_least_32_characters_long';
 process.env.ENCRYPTION_KEY = '0'.repeat(64);
 
-// Sin esto, un .env real del desarrollador con OPENAI_API_KEY haria que los
-// tests del flujo de reservas llamaran a la API de verdad (dotenv no
-// sobreescribe variables que ya existen en el proceso).
-delete process.env.OPENAI_API_KEY;
+// String vacio, NO delete: dotenv.config() (perezoso, corre recien cuando
+// env.ts se importa por primera vez, despues de este archivo) solo rellena
+// claves ausentes via hasOwnProperty, no claves presentes-pero-vacias. Con
+// delete, el .env real del desarrollador repuebla la key un instante despues
+// y los tests del flujo de reservas terminan llamando a la API de verdad.
+process.env.OPENAI_API_KEY = '';

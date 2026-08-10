@@ -35,6 +35,7 @@ export function extractIncomingMessage(payload: MetaWebhookPayload): ExtractedIn
         return {
           phoneNumber: message.from,
           phoneNumberId: change.value.metadata?.phone_number_id ?? null,
+          messageId: message.id,
           messageType: message.type,
           messageContent:
             message.text?.body ?? message.interactive?.list_reply?.title ?? message.interactive?.button_reply?.title ?? '',

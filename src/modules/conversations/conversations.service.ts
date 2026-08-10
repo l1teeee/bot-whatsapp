@@ -1,10 +1,9 @@
-import { parseOrderText } from '../../shared/utils/order-parser';
+import { resolveOrderDraft } from '../../shared/utils/order-parser';
 import { normalizePhoneNumber } from '../../shared/utils/phone-validator';
 import { upsertUser } from '../users/users.repository';
 import { getAvailableMenuItems } from '../menu/menu.service';
 import { createOrder } from '../orders/orders.service';
 import { createReservation } from '../reservations/reservations.service';
-import type { OrderItem } from '../orders/orders.types';
 import { sendTextMessage, sendListMessage } from '../whatsapp/whatsapp.client';
 import type { Tenant } from '../tenants/tenants.types';
 import { findConversationByPhoneNumber, upsertConversation } from './conversations.repository';
@@ -19,6 +18,7 @@ function buildFallbackConversation(tenantId: number, phoneNumber: string): Conve
     state: ConversationState.INITIAL,
     last_message: null,
     reservation_draft: null,
+    order_draft: null,
     created_at: new Date(),
     updated_at: new Date(),
   };
@@ -55,14 +55,13 @@ async function runSideEffects(tenant: Tenant, sideEffects: SideEffect[]): Promis
         break;
       }
       case 'CREATE_ORDER': {
-        const items: OrderItem[] = sideEffect.items.map((entry) => ({
-          menu_item_id: entry.menuItem.id,
-          name: entry.menuItem.name,
-          quantity: entry.quantity,
-          unit_price: entry.menuItem.price,
-        }));
-        const total = items.reduce((sum, item) => sum + item.quantity * item.unit_price, 0);
-        const order = await createOrder(tenant.id, { phone_number: sideEffect.phoneNumber, items, total });
+        // createOrder resuelve nombre/precio/total contra menu_items en vivo,
+        // nunca confia en datos precomputados de la capa de conversacion.
+        const order = await createOrder(tenant.id, {
+          phone_number: sideEffect.phoneNumber,
+          items: sideEffect.items,
+          notes: sideEffect.notes,
+        });
         createdOrderId = order.id;
         break;
       }
@@ -103,16 +102,19 @@ export async function processIncomingMessage(
   const existingConversation = await findConversationByPhoneNumber(tenant.id, normalizedPhoneNumber);
   const conversation = existingConversation ?? buildFallbackConversation(tenant.id, normalizedPhoneNumber);
 
-  const pendingOrder =
-    conversation.state === ConversationState.CONFIRMING && conversation.last_message
-      ? parseOrderText(conversation.last_message, menuItems)
-      : null;
+  // Resuelto contra el menu fresco de este turno, no re-parseado de texto
+  // crudo: un item que cambio de precio o disponibilidad desde el ultimo
+  // turno se detecta aca en vez de arrastrarse en silencio.
+  const pendingOrder = conversation.order_draft
+    ? resolveOrderDraft(conversation.order_draft.items, menuItems).items
+    : null;
 
   const context: ConversationContext = {
     conversation,
     menuItems,
     pendingOrder,
     reservationDraft: conversation.reservation_draft,
+    orderDraft: conversation.order_draft,
     restaurantName: tenant.name,
     menuLink: tenant.menu_link,
     tenantTimeZone: tenant.timezone,
@@ -130,6 +132,7 @@ export async function processIncomingMessage(
     state: result.newState,
     last_message: messageContent,
     reservation_draft: result.reservationDraft,
+    order_draft: result.orderDraft,
   });
 
   let responseMessage = result.responseMessage;

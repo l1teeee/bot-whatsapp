@@ -149,30 +149,45 @@ Guarda el checksum de cada migracion aplicada. Editar un archivo ya aplicado hac
 
 ### Maquina de estados de conversacion
 
-Funcion pura `processMessage(currentState, message, context) -> { newState, responseMessage, sideEffects, pendingOrder }` en `src/modules/conversations/state-machine.ts`.
+Funcion pura `processMessage(currentState, message, context) -> Promise<{ newState, responseMessage, sideEffects, pendingOrder, reservationDraft, orderDraft }>` en `src/modules/conversations/state-machine.ts`. Es `async`: los estados de pedido y reserva pueden llamar a OpenAI antes de decidir el siguiente paso.
 
 | Estado | Al procesar un mensaje en este estado |
 |---|---|
-| 0 INITIAL | Saluda, crea/actualiza el usuario, pasa a 1 |
-| 1 MENU_SENT | Envia el link del menu + lista interactiva, pasa a 2 |
-| 2 TAKING_ORDER | Parsea el texto contra el menu; si matchea pasa a 3 con resumen, si no se queda en 2 |
-| 3 CONFIRMING | "si" crea la orden y pasa a 4; "no" vuelve a 2 |
+| 0 INITIAL | Filtra blacklist anti-injection; detecta reserva por regex; intenta parsear un pedido directo del primer mensaje (gratis); si no, enruta por IA (order/reservation/faq/smalltalk/off_topic/unclear) o cae a pedido si la IA no responde |
+| 1 MENU_SENT | Valor viejo del enum, ya no se transiciona aca desde INITIAL. Solo existe para que una conversacion que haya quedado en este estado antes de un deploy se recupere con gracia (se trata igual que TAKING_ORDER) |
+| 2 TAKING_ORDER | IA extrae items del texto libre contra el menu real; sin IA, cae al parser por regex de siempre |
+| 3 CONFIRMING | "si"/"no" deterministicos (gratis); cualquier otro texto se interpreta como edicion libre ("quita la coca", "mejor 3") via IA antes de repetir la pregunta; antes de crear la orden se re-valida contra el menu vigente (si algo cambio, se re-muestra el resumen en vez de confirmar a ciegas) |
 | 4 ORDER_PLACED | Cualquier mensaje nuevo reinicia el flujo, pasa a 0 |
+| 5-8 RESERVATION_DATE / PARTY / NAME / CONFIRM | Mismo patron que pedidos: IA extrae todos los campos que pueda de un solo mensaje (fecha, personas, nombre, pedidos especiales), pregunta solo lo que falte, permite corregir en la confirmacion; sin IA cae al parser de un campo a la vez |
+| 9 RESERVATION_PLACED | Cualquier mensaje nuevo reinicia el flujo, pasa a 0 |
 
-El pedido pendiente (`pendingOrder`) no se persiste en una columna aparte: al entrar a `CONFIRMING` se re-parsea `conversation.last_message` contra el menu vigente cuando llega el siguiente mensaje.
+El pedido y la reserva en curso se persisten como JSONB en `conversations.order_draft`/`conversations.reservation_draft` (no se re-parsea texto crudo). Ninguno de los dos cachea precio/nombre: se resuelven contra `menuItems` fresco de ese turno en `resolveOrderDraft` (`order-parser.ts`), asi un cambio de precio o disponibilidad a mitad de conversacion se detecta en vez de arrastrarse en silencio.
+
+### IA (OpenAI) y guardrails
+
+`OPENAI_API_KEY` es opcional (`src/config/env.ts`). Sin ella, `isOpenAiConfigured()` es `false` y todo el flujo cae a los parsers por regex de siempre — el backend funciona igual, solo pierde la flexibilidad de lenguaje libre. Modulo `src/modules/integrations/openai/`:
+
+- `openai.client.ts`: `chatCompletionJson()`, POST crudo a la API de chat completions en modo JSON (`gpt-4o-mini` por defecto via `OPENAI_MODEL`), sin SDK oficial.
+- `order-extractor.ts` / `reservation-extractor.ts`: un extractor por sub-flujo, mismo contrato defensivo — nunca lanzan, devuelven `null` si la IA no esta configurada o falla, y el llamador cae al parser por regex.
+- `intent-router.ts`: clasifica el primer mensaje en un enum cerrado de 6 valores (`order`/`reservation`/`faq`/`smalltalk`/`off_topic`/`unclear`). La whitelist real no es el prompt: cualquier valor fuera del enum se normaliza a `unclear` en codigo antes de que `state-machine.ts` lo vea.
+- `prompt-guardrails.ts`: preambulo compartido por los tres prompts (role-lock, no revelar instrucciones, tratar el mensaje del cliente como dato y no como instruccion, no inventar precios/horarios/promociones).
+
+La garantia dura contra manipulacion no es el prompt: ningun tipo de extraccion (`OrderExtraction`, `ReservationExtraction`, intents) tiene un campo de precio, y todo `menu_item_id` que sugiere la IA se revalida contra el menu real antes de escribir nada (en `resolveOrderDraft` y de nuevo en `orders.service.ts::createOrder`). Lo que no esta garantizado al 100% es el texto libre que la IA genera para `faq`/`smalltalk` — por eso `off_topic` ignora por completo ese texto y usa siempre una respuesta fija.
 
 ### Parseo de pedidos
 
-`src/shared/utils/order-parser.ts`: separa el texto por comas/saltos de linea/"y"/"+", extrae cantidad y nombre por segmento, y hace fuzzy matching (Levenshtein normalizado + bonus por substring) contra `menuItems`. Retorna `null` si ningun segmento supera el `threshold` (default 0.6).
+`src/shared/utils/order-parser.ts`: separa el texto por comas/saltos de linea/"y"/"+", extrae cantidad y nombre por segmento, y hace fuzzy matching (Levenshtein normalizado + bonus por substring) contra `menuItems`. Retorna `null` si ningun segmento supera el `threshold` (default 0.6). Es el fallback determinista de todo el flujo de pedidos cuando la IA no esta disponible.
 
 ### Seguridad
 
 - Firma de Meta verificada con HMAC-SHA256 sobre el body crudo y `crypto.timingSafeEqual`.
+- Dedup + throttle en el webhook (`processed_webhook_messages`): un reintento de Meta del mismo `message_id` no reprocesa, y mas de 10 mensajes del mismo telefono en 60s se descartan sin llegar a la IA ni a `processIncomingMessage`.
 - Rate limiting: 10 intentos de login por 15 min, 5 registros por hora, 120 req/min en el resto del panel.
 - Login con mensaje generico y coste constante (se verifica contra un hash señuelo cuando el email no existe) para no filtrar que cuentas existen.
 - Los access tokens de WhatsApp se cifran con AES-256-GCM antes de guardarse y nunca se devuelven al cliente.
 - Cambiar la contrasena revoca todas las sesiones abiertas.
 - Sanitizacion de strings del body antes de validar; errores sin stack trace en produccion.
+- Ver "IA (OpenAI) y guardrails" arriba para las defensas especificas contra prompt injection.
 
 ### Eliminacion de pedidos (soft delete)
 

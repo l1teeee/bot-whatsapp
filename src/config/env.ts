@@ -48,7 +48,10 @@ const envSchema = z.object({
 
   // OpenAI: opcional. Sin ella, el flujo de reservas cae al parser por regex
   // (fecha/personas/nombre uno a la vez) pero el backend funciona igual.
-  OPENAI_API_KEY: z.string().min(1).optional(),
+  // Sin min(1) a proposito: isOpenAiConfigured() ya hace el chequeo real con
+  // !!, y test-env-setup.ts necesita poder setearla a '' (no undefined) para
+  // que dotenv.config() no la repueble desde un .env real del desarrollador.
+  OPENAI_API_KEY: z.string().optional(),
   OPENAI_MODEL: z.string().min(1).default('gpt-4o-mini'),
 });
 

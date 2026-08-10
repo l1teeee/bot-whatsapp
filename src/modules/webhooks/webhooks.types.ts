@@ -56,6 +56,7 @@ export type MetaMessage = z.infer<typeof metaMessageSchema>;
 export interface ExtractedIncomingMessage {
   phoneNumber: string;
   phoneNumberId: string | null;
+  messageId: string;
   messageType: string;
   messageContent: string;
 }

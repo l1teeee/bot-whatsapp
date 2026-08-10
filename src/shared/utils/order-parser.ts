@@ -94,6 +94,52 @@ function extractQuantityAndName(segment: string): { quantity: number; name: stri
   return { quantity: 1, name: trimmed };
 }
 
+// Pura y exportada a proposito (mismo criterio que shouldCreateEvent en
+// google.service.ts): decide si hay que volver a mostrar el resumen en vez de
+// confirmar a ciegas, cuando el precio o la disponibilidad cambiaron entre el
+// resumen mostrado y el momento en que el cliente confirma.
+export function pendingOrderDrifted(pendingOrder: ParsedItem[], menuItems: MenuItem[]): boolean {
+  const byId = new Map(menuItems.map((item) => [item.id, item]));
+  return pendingOrder.some((entry) => {
+    const fresh = byId.get(entry.menuItem.id);
+    return !fresh || !fresh.available || fresh.price !== entry.menuItem.price;
+  });
+}
+
+export function findMenuItemByName(
+  name: string,
+  menuItems: MenuItem[],
+  threshold: number = DEFAULT_MATCH_THRESHOLD,
+): MenuItem | null {
+  const match = findBestMatch(name, menuItems);
+  return match && match.score >= threshold ? match.item : null;
+}
+
+// Unico punto que traduce ids+cantidades de un OrderDraft a items reales con
+// precio. Lo usan el camino IA y el camino regex-fallback en state-machine.ts,
+// y conversations.service.ts para pendingOrder: sin importar de donde vino el
+// dato, un menu_item_id que ya no existe o paso a no disponible se descarta
+// aca, nunca crea un item fantasma ni arrastra un precio viejo.
+export function resolveOrderDraft(
+  draftItems: { menu_item_id: number; quantity: number }[],
+  menuItems: MenuItem[],
+): { items: ParsedItem[]; droppedCount: number } {
+  const byId = new Map(menuItems.map((item) => [item.id, item]));
+  const items: ParsedItem[] = [];
+  let droppedCount = 0;
+
+  for (const draftItem of draftItems) {
+    const menuItem = byId.get(draftItem.menu_item_id);
+    if (!menuItem || draftItem.quantity < 1) {
+      droppedCount += 1;
+      continue;
+    }
+    items.push({ menuItem, quantity: draftItem.quantity });
+  }
+
+  return { items, droppedCount };
+}
+
 export function parseOrderText(
   text: string,
   menuItems: MenuItem[],

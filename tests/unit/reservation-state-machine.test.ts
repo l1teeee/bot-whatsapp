@@ -62,7 +62,7 @@ describe('Reservation State Machine: casos que no cubrian los tests originales',
 
   it('sigue mandando al flujo de pedido un mensaje normal', async () => {
     const result = await processMessage(ConversationState.INITIAL, 'Hola buenas', contextWith());
-    expect(result.newState).toBe(ConversationState.MENU_SENT);
+    expect(result.newState).toBe(ConversationState.TAKING_ORDER);
   });
 
   it('no crea la reserva si el borrador quedo con una fecha ya pasada', async () => {
@@ -156,7 +156,7 @@ describe('Reservation State Machine', () => {
       expect(result.newState).toBe(ConversationState.RESERVATION_DATE);
     });
 
-    it('transitions to MENU_SENT for non-reservation messages', async () => {
+    it('transitions to TAKING_ORDER for non-reservation messages', async () => {
       const context: ConversationContext = {
         conversation: baseConversation,
         menuItems,
@@ -169,7 +169,7 @@ describe('Reservation State Machine', () => {
       };
 
       const result = await processMessage(ConversationState.INITIAL, 'Hola', context);
-      expect(result.newState).toBe(ConversationState.MENU_SENT);
+      expect(result.newState).toBe(ConversationState.TAKING_ORDER);
     });
   });
 

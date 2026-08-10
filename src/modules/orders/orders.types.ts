@@ -43,6 +43,16 @@ export interface CreateOrderInput {
   notes?: string;
 }
 
+// Lo que llega desde el bot: solo ids+cantidades, nunca nombre/precio/total
+// confiados de la capa de conversacion. orders.service.ts::createOrder lo
+// resuelve contra menu_items en vivo antes de armar el CreateOrderInput
+// real (con snapshot de nombre/precio) para insertOrder.
+export interface CreateOrderFromDraftInput {
+  phone_number: string;
+  items: { menu_item_id: number; quantity: number }[];
+  notes?: string;
+}
+
 export interface UpdateOrderStatusInput {
   status: OrderStatus;
   notes?: string;

@@ -2,8 +2,14 @@ import type { FastifyRequest, FastifyReply } from 'fastify';
 import { env } from '../../config/env';
 import { metaWebhookVerifyQuerySchema, metaWebhookPayloadSchema } from './webhooks.types';
 import { isValidMetaSignature, extractIncomingMessage } from './webhooks.service';
+import { tryClaimMessage, countRecentMessages } from './webhooks.repository';
 import { processIncomingMessage } from '../conversations/conversations.service';
 import { findTenantByPhoneNumberId } from '../tenants/tenants.repository';
+
+// Cada mensaje puede disparar 1-2 llamadas pagas a OpenAI ahora. Sin esto, un
+// flood (reintentos de Meta o un cliente insistente) no tenia limite de costo.
+const THROTTLE_MAX_MESSAGES = 10;
+const THROTTLE_WINDOW_MS = 60_000;
 
 export async function verify(request: FastifyRequest, reply: FastifyReply): Promise<void> {
   const parsed = metaWebhookVerifyQuerySchema.safeParse(request.query);
@@ -36,9 +42,19 @@ export async function receive(request: FastifyRequest, reply: FastifyReply): Pro
   if (extracted && extracted.phoneNumberId) {
     const tenant = await findTenantByPhoneNumberId(extracted.phoneNumberId);
     if (tenant) {
-      processIncomingMessage(tenant, extracted.phoneNumber, extracted.messageType, extracted.messageContent).catch((err) => {
-        request.log.error(err);
-      });
+      // Idempotencia primero: un reintento de Meta del mismo message_id no
+      // debe volver a disparar el pipeline, que ahora puede costar plata.
+      const isNewMessage = await tryClaimMessage(tenant.id, extracted.phoneNumber, extracted.messageId);
+      if (isNewMessage) {
+        const recentCount = await countRecentMessages(tenant.id, extracted.phoneNumber, THROTTLE_WINDOW_MS);
+        if (recentCount <= THROTTLE_MAX_MESSAGES) {
+          processIncomingMessage(tenant, extracted.phoneNumber, extracted.messageType, extracted.messageContent).catch((err) => {
+            request.log.error(err);
+          });
+        } else {
+          request.log.warn({ phoneNumber: extracted.phoneNumber }, 'Webhook message throttled');
+        }
+      }
     } else {
       request.log.warn({ phoneNumberId: extracted.phoneNumberId }, 'Tenant not found for phone_number_id');
     }
