@@ -56,12 +56,20 @@ export async function upsertConversation(tenantId: number, input: UpsertConversa
   return mapRow(insertResult.rows[0]);
 }
 
+// Tope duro por tick: si el proceso estuvo caido un rato y se acumularon
+// miles de conversaciones stale, un solo tick no debe intentar traerlas ni
+// procesarlas todas de una. El resto se recoge en el tick siguiente (30s
+// despues), asi que no se pierde ninguna, solo se reparte en el tiempo.
+const MAX_PER_TICK = 200;
+
 // Conversaciones a mitad de un flujo, sin actividad hace `staleMinutes`, a
 // las que todavia no se les mando el aviso de inactividad.
 export async function findConversationsNeedingNudge(staleMinutes: number): Promise<Conversation[]> {
   const result = await pool.query(
     `SELECT ${COLUMNS} FROM conversations
-     WHERE state = ANY($1) AND nudge_sent_at IS NULL AND updated_at < NOW() - ($2 || ' minutes')::interval`,
+     WHERE state = ANY($1) AND nudge_sent_at IS NULL AND updated_at < NOW() - ($2 || ' minutes')::interval
+     ORDER BY updated_at ASC
+     LIMIT ${MAX_PER_TICK}`,
     [ACTIVE_FLOW_STATES, staleMinutes],
   );
   return result.rows.map(mapRow);
@@ -76,7 +84,9 @@ export async function markNudgeSent(id: number): Promise<void> {
 export async function findConversationsNeedingAutoClose(graceMinutes: number): Promise<Conversation[]> {
   const result = await pool.query(
     `SELECT ${COLUMNS} FROM conversations
-     WHERE state = ANY($1) AND nudge_sent_at IS NOT NULL AND nudge_sent_at < NOW() - ($2 || ' minutes')::interval`,
+     WHERE state = ANY($1) AND nudge_sent_at IS NOT NULL AND nudge_sent_at < NOW() - ($2 || ' minutes')::interval
+     ORDER BY nudge_sent_at ASC
+     LIMIT ${MAX_PER_TICK}`,
     [ACTIVE_FLOW_STATES, graceMinutes],
   );
   return result.rows.map(mapRow);
