@@ -85,6 +85,70 @@ function threeOptionsList(menuLink: string | null): string {
     .join('\n') + '\n\nPodés responder con el número o escribirme directamente lo que necesitás.';
 }
 
+// Fallback escalonado para cuando el bot no entiende un mensaje, sea cual sea
+// el campo que se estaba pidiendo (producto, fecha de reserva, cantidad de
+// personas, nombre, confirmacion). `streak` es la cantidad de turnos SEGUIDOS
+// sin entender, incluyendo este. Sin esto, un cliente que reescribe algo que
+// tampoco matchea ve el mismo texto fijo para siempre y nunca llega a una
+// persona real.
+export function unrecognizedFallback(streak: number, context: ConversationContext): { message: string; notifyStaff: boolean } {
+  // En el primer intento no se agrega nada: el mensaje del campo ya explica
+  // que se espera. Duplicar la instruccion aca hacia que el cliente viera dos
+  // veces la misma frase en un solo mensaje.
+  if (streak <= 1) {
+    return { message: '', notifyStaff: false };
+  }
+
+  if (streak === 2) {
+    return {
+      message: `Todavía no logro entenderte 😅 Probemos de otra forma.\n\n${threeOptionsList(context.menuLink)}`,
+      notifyStaff: false,
+    };
+  }
+
+  if (context.staffNotificationAvailable === false) {
+    return {
+      message: 'Ya van varios intentos y no quiero seguir adivinando 😕 Por ahora no tengo habilitado el aviso directo al equipo, así que mejor escribile directo al restaurante y ahí te ayudan.',
+      notifyStaff: false,
+    };
+  }
+
+  return {
+    message: 'Ya van varios intentos y no quiero seguir adivinando 😕 Le paso tu mensaje a una persona del equipo para que te ayude directamente.',
+    notifyStaff: true,
+  };
+}
+
+// Punto unico donde un camino de "no entendi" arma su StateMachineResult: al
+// mensaje especifico del campo (fecha invalida, cantidad fuera de rango, etc)
+// le agrega la escalada de unrecognizedFallback SIN reemplazarlo -- el
+// cliente igual tiene que saber que se le sigue pidiendo ese dato concreto.
+// Incrementa el streak y agrega NOTIFY_STAFF cuando corresponde.
+function unrecognizedResult(
+  newState: ConversationState,
+  fieldMessage: string,
+  drafts: { reservationDraft?: ReservationDraft | null; orderDraft?: OrderDraft | null; pendingOrder?: ParsedItem[] | null },
+  context: ConversationContext,
+  originalMessage: string,
+): StateMachineResult {
+  const nextStreak = (context.unrecognizedStreak ?? 0) + 1;
+  const fallback = unrecognizedFallback(nextStreak, context);
+  const sideEffects: StateMachineResult['sideEffects'] = fallback.notifyStaff
+    ? [{ type: 'NOTIFY_STAFF', customerPhone: context.conversation.phone_number, message: originalMessage }]
+    : [];
+
+  return {
+    newState,
+    responseMessage: fallback.message ? `${fieldMessage}\n\n${fallback.message}` : fieldMessage,
+    sideEffects,
+    pendingOrder: drafts.pendingOrder ?? null,
+    reservationDraft: drafts.reservationDraft ?? null,
+    orderDraft: drafts.orderDraft ?? null,
+    pendingSwitch: null,
+    unrecognizedStreak: nextStreak,
+  };
+}
+
 function normalizeForMatching(value: string): string {
   return value
     .toLowerCase()
@@ -233,6 +297,7 @@ function exitToInitial(): StateMachineResult {
     reservationDraft: null,
     orderDraft: null,
     pendingSwitch: null,
+    unrecognizedStreak: 0,
   };
 }
 
@@ -245,12 +310,15 @@ function offTopicReply(restaurantName: string): StateMachineResult {
     reservationDraft: null,
     orderDraft: null,
     pendingSwitch: null,
+    unrecognizedStreak: 0,
   };
 }
 
 // Igual que offTopicReply pero sin resetear nada: la usa el chequeo global de
 // blacklist, que corre en cualquier estado. Que alguien intente manipular el
-// tono a mitad de un pedido no debe borrarle el pedido en curso.
+// tono a mitad de un pedido no debe borrarle el pedido en curso. Tampoco es
+// un turno "entendido" en el sentido de unrecognizedFallback -- se arrastra
+// el streak tal cual estaba, ni se resetea ni se incrementa.
 function offTopicReplyPreserving(restaurantName: string, currentState: ConversationState, context: ConversationContext): StateMachineResult {
   return {
     newState: currentState,
@@ -261,6 +329,7 @@ function offTopicReplyPreserving(restaurantName: string, currentState: Conversat
     orderDraft: context.orderDraft,
     pendingSwitch: context.pendingSwitch,
     pendingClarification: context.pendingClarification ?? null,
+    unrecognizedStreak: context.unrecognizedStreak ?? 0,
   };
 }
 
@@ -322,6 +391,7 @@ function pauseForSwitch(kind: PendingSwitch['kind'], fromState: ConversationStat
     reservationDraft: context.reservationDraft,
     orderDraft: context.orderDraft,
     pendingSwitch,
+    unrecognizedStreak: 0,
   };
 }
 
@@ -380,6 +450,7 @@ function buildReservationStep(draft: ReservationDraft, context: ConversationCont
         reservationDraft: cleanedDraft,
         orderDraft: null,
         pendingSwitch: null,
+        unrecognizedStreak: 0,
       };
     }
   }
@@ -395,6 +466,7 @@ function buildReservationStep(draft: ReservationDraft, context: ConversationCont
       reservationDraft: draft,
       orderDraft: null,
       pendingSwitch: null,
+      unrecognizedStreak: 0,
     };
   }
 
@@ -410,6 +482,7 @@ function buildReservationStep(draft: ReservationDraft, context: ConversationCont
     reservationDraft: draft,
     orderDraft: null,
     pendingSwitch: null,
+    unrecognizedStreak: 0,
   };
 }
 
@@ -433,6 +506,7 @@ function buildOrderConfirmStep(draft: OrderDraft, context: ConversationContext):
       reservationDraft: null,
       orderDraft: null,
       pendingSwitch: null,
+      unrecognizedStreak: 0,
     };
   }
 
@@ -451,6 +525,7 @@ function buildOrderConfirmStep(draft: OrderDraft, context: ConversationContext):
     reservationDraft: null,
     orderDraft: cleanedDraft,
     pendingSwitch: null,
+    unrecognizedStreak: 0,
   };
 }
 
@@ -536,6 +611,7 @@ function preserveConversation(
     orderDraft: context.orderDraft ?? null,
     pendingSwitch: context.pendingSwitch ?? null,
     pendingClarification: context.pendingClarification ?? null,
+    unrecognizedStreak: 0,
   };
 }
 
@@ -1083,8 +1159,18 @@ function buildExistingOrderUpdateStep(order: Order, draft: OrderDraft, context: 
     reservationDraft: null,
     orderDraft: null,
     pendingSwitch: null,
+    unrecognizedStreak: 0,
   };
 }
+
+// Presupuesto de tiempo del turno completo: se calcula UNA sola vez al
+// inicio, no por llamada. En INITIAL se pueden encadenar routeConversationIntent
+// + extractOrderInfo -- sin este limite, la segunda llamada arrancaria su
+// propio timeout de 4s aunque la primera ya haya tardado varios segundos,
+// sumando hasta 8s de silencio. Con el presupuesto, la segunda llamada se
+// salta directo (devuelve null, igual que IA no configurada) si ya pasaron
+// ~7s desde que arranco el turno.
+const TURN_TIME_BUDGET_MS = 7000;
 
 export async function processMessage(
   currentState: ConversationState,
@@ -1092,6 +1178,11 @@ export async function processMessage(
   context: ConversationContext,
 ): Promise<StateMachineResult> {
   const normalizedMessage = normalizeForMatching(message);
+  // Presupuesto de tiempo del turno, calculado una sola vez: la segunda
+  // llamada a IA se saltea si la primera ya consumio casi todo. Sin esto un
+  // turno en INITIAL encadena router + extractor y el cliente ve un silencio
+  // largo mientras Meta ya esta reintentando el webhook.
+  const deadline = context.now.getTime() + TURN_TIME_BUDGET_MS;
 
   // Global, antes de mirar el estado: alguien puede intentar manipular el
   // tono o sondear informacion protegida en cualquier punto de la
@@ -1153,7 +1244,7 @@ export async function processMessage(
 
     const currentDraft = orderDraftFromOrder(order);
     const fallback = fallbackPendingOrderUpdate(message, order, context.menuItems);
-    const extraction = await extractOrderInfo(message, currentDraft, context.menuItems, context.restaurantName);
+    const extraction = await extractOrderInfo(message, currentDraft, context.menuItems, context.restaurantName, deadline);
 
     if (extraction === null) {
       if (!fallback.changed) {
@@ -1248,7 +1339,7 @@ export async function processMessage(
     }
 
     const currentDraft: ReservationDraft = context.reservationDraft ?? {};
-    const extraction = await extractReservationInfo(message, currentDraft, context.now, context.tenantTimeZone, context.restaurantName);
+    const extraction = await extractReservationInfo(message, currentDraft, context.now, context.tenantTimeZone, context.restaurantName, deadline);
 
     if (extraction === null) {
       const fallbackDraft = fallbackReservationDraft(message, currentDraft, enteredFromState, context);
@@ -1262,30 +1353,26 @@ export async function processMessage(
       }
 
       if (enteredFromState === ConversationState.RESERVATION_DATE) {
-        return {
-          newState: ConversationState.RESERVATION_DATE,
-          responseMessage: reservationDateError('invalid'),
-          sideEffects: [],
-          pendingOrder: null,
-          reservationDraft: currentDraft,
-          orderDraft: null,
-          pendingSwitch: null,
-        };
+        return unrecognizedResult(
+          ConversationState.RESERVATION_DATE,
+          reservationDateError('invalid'),
+          { reservationDraft: currentDraft },
+          context,
+          message,
+        );
       }
 
       if (enteredFromState === ConversationState.RESERVATION_PARTY) {
         const partySize = parsePartySizeText(message);
 
         if (partySize === null || partySize < 1 || partySize > 20) {
-          return {
-            newState: ConversationState.RESERVATION_PARTY,
-            responseMessage: 'Necesito un número entre 1 y 20 😊 Podés responder “4”, “somos 4” o “cuatro personas”.',
-            sideEffects: [],
-            pendingOrder: null,
-            reservationDraft: currentDraft,
-            orderDraft: null,
-            pendingSwitch: null,
-          };
+          return unrecognizedResult(
+            ConversationState.RESERVATION_PARTY,
+            'Necesito un número entre 1 y 20 😊 Podés responder “4”, “somos 4” o “cuatro personas”.',
+            { reservationDraft: currentDraft },
+            context,
+            message,
+          );
         }
         return buildReservationStep({ ...currentDraft, party_size: partySize }, context);
       }
@@ -1293,15 +1380,13 @@ export async function processMessage(
       if (enteredFromState === ConversationState.RESERVATION_NAME) {
         const name = parseReservationNameText(message, enteredFromState);
         if (!name) {
-          return {
-            newState: ConversationState.RESERVATION_NAME,
-            responseMessage: 'El nombre debe tener entre 2 y 80 caracteres. Probá escribiendo solo tu nombre, por ejemplo: “Ana”.',
-            sideEffects: [],
-            pendingOrder: null,
-            reservationDraft: currentDraft,
-            orderDraft: null,
-            pendingSwitch: null,
-          };
+          return unrecognizedResult(
+            ConversationState.RESERVATION_NAME,
+            'El nombre debe tener entre 2 y 80 caracteres. Probá escribiendo solo tu nombre, por ejemplo: “Ana”.',
+            { reservationDraft: currentDraft },
+            context,
+            message,
+          );
         }
         return buildReservationStep({ ...currentDraft, customer_name: name }, context);
       }
@@ -1369,19 +1454,17 @@ export async function processMessage(
       );
     }
 
-    const extraction = await extractOrderInfo(message, currentDraft, context.menuItems, context.restaurantName);
+    const extraction = await extractOrderInfo(message, currentDraft, context.menuItems, context.restaurantName, deadline);
 
     if (extraction === null) {
       if (enteredFromState === ConversationState.CONFIRMING) {
-        return {
-          newState: ConversationState.CONFIRMING,
-          responseMessage: 'Cuando estés listo/a, respondé “sí” para confirmarlo; si querés ajustar algo, decime qué cambiamos 😊',
-          sideEffects: [],
-          pendingOrder: context.pendingOrder,
-          reservationDraft: null,
-          orderDraft: currentDraft,
-          pendingSwitch: null,
-        };
+        return unrecognizedResult(
+          ConversationState.CONFIRMING,
+          'Cuando estés listo/a, respondé “sí” para confirmarlo; si querés ajustar algo, decime qué cambiamos 😊',
+          { pendingOrder: context.pendingOrder, orderDraft: currentDraft },
+          context,
+          message,
+        );
       }
 
       // TAKING_ORDER (o MENU_SENT cayendo aca): antes de intentar el re-parseo
@@ -1389,16 +1472,16 @@ export async function processMessage(
       // (quiere reservar, pide el menu de nuevo) y pausar con confirmacion.
       const parsedItems = parseOrderText(message, context.menuItems);
       if (!parsedItems) {
-        return {
-          newState: ConversationState.TAKING_ORDER,
-            responseMessage:
-            'No logré identificar el producto todavía 😅 Escribime la cantidad y el nombre (ej: “2 hamburguesas y 1 coca cola”) y lo revisamos.',
-          sideEffects: [],
-          pendingOrder: null,
-          reservationDraft: null,
-          orderDraft: null,
-          pendingSwitch: null,
-        };
+        // No se hace orderDraft/pendingOrder: null aca -- perder un pedido a
+        // medio armar porque un mensaje no matcheo es el peor caso posible.
+        // Se conserva el borrador que ya traia el context.
+        return unrecognizedResult(
+          ConversationState.TAKING_ORDER,
+          'No logré identificar el producto todavía 😅 Escribime la cantidad y el nombre (ej: “2 hamburguesas y 1 coca cola”) y lo revisamos.',
+          { pendingOrder: context.pendingOrder, orderDraft: context.orderDraft },
+          context,
+          message,
+        );
       }
       const freshDraft: OrderDraft = { items: parsedItems.map((entry) => ({ menu_item_id: entry.menuItem.id, quantity: entry.quantity })) };
       return buildOrderConfirmStep(freshDraft, context);
@@ -1885,7 +1968,7 @@ export async function processMessage(
         };
       }
 
-      const routed = await routeConversationIntent(message, context.restaurantName, context.menuLink);
+      const routed = await routeConversationIntent(message, context.restaurantName, context.menuLink, deadline);
 
       if (routed?.intent === 'reservation') {
         const result = await collectReservationInfo(ConversationState.INITIAL);

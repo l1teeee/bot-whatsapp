@@ -9,11 +9,14 @@ import {
 import type { Conversation } from './conversations.types';
 
 // Cuanto tiempo sin mensajes del cliente antes de preguntar "seguis ahi?", y
-// cuanto mas despues de ese aviso antes de cerrar el flujo solo. Numeros
-// bajos a proposito: un cliente a mitad de un pedido o reserva no deberia
-// quedar esperando mucho antes de que el bot vuelva a hablarle.
-const NUDGE_AFTER_MINUTES = 2;
-const AUTO_CLOSE_AFTER_NUDGE_MINUTES = 5;
+// cuanto mas despues de ese aviso antes de cerrar el flujo solo. Antes eran
+// 2 y 5 minutos: a los 2 minutos el nudge le llegaba al cliente mientras
+// todavia estaba escribiendo (pensando el pedido, buscando el nombre de un
+// plato), y se veia como un mensaje repetido o duplicado del bot. 6 y 15 dan
+// margen real antes de asumir que se fue sin cortar el seguimiento por mucho
+// tiempo.
+const NUDGE_AFTER_MINUTES = 6;
+const AUTO_CLOSE_AFTER_NUDGE_MINUTES = 15;
 
 const NUDGE_MESSAGE = '¿Seguís por ahí? 😊 Si necesitás más tiempo, no hay problema. Cuando quieras, continuamos desde donde quedamos.';
 

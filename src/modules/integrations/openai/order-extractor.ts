@@ -109,13 +109,15 @@ export async function extractOrderInfo(
   draft: OrderDraft,
   menuItems: MenuItem[],
   restaurantName: string,
+  deadline?: number,
 ): Promise<OrderExtraction | null> {
   if (!isOpenAiConfigured()) {
     return null;
   }
 
   try {
-    const content = await chatCompletionJson(buildPrompt(message, draft, menuItems, restaurantName));
+    const content = await chatCompletionJson(buildPrompt(message, draft, menuItems, restaurantName), deadline);
+    if (content === null) return null;
     const parsed = JSON.parse(content);
     return normalize(parsed);
   } catch (error) {

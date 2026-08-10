@@ -1,7 +1,7 @@
 import { pool } from '../../config/db';
 import { ACTIVE_FLOW_STATES, Conversation, ConversationState, OrderDraft, PendingClarification, PendingSwitch, UpsertConversationInput } from './conversations.types';
 
-const COLUMNS = 'id, tenant_id, phone_number, state, last_message, reservation_draft, order_draft, pending_switch, pending_clarification, nudge_sent_at, created_at, updated_at';
+const COLUMNS = 'id, tenant_id, phone_number, state, last_message, reservation_draft, order_draft, pending_switch, pending_clarification, unrecognized_streak, nudge_sent_at, created_at, updated_at';
 
 function validConversationState(value: unknown): value is ConversationState {
   return typeof value === 'number'
@@ -75,6 +75,7 @@ function mapRow(row: Record<string, unknown>): Conversation {
     order_draft: row.order_draft as OrderDraft | null,
     pending_switch: row.pending_switch as PendingSwitch | null,
     pending_clarification: parsePendingClarification(row.pending_clarification),
+    unrecognized_streak: typeof row.unrecognized_streak === 'number' ? row.unrecognized_streak : 0,
     nudge_sent_at: row.nudge_sent_at as Date | null,
     created_at: row.created_at as Date,
     updated_at: row.updated_at as Date,
@@ -95,14 +96,15 @@ export async function upsertConversation(tenantId: number, input: UpsertConversa
   const orderDraft = input.order_draft !== undefined ? JSON.stringify(input.order_draft) : null;
   const pendingSwitch = input.pending_switch !== undefined ? JSON.stringify(input.pending_switch) : null;
   const pendingClarification = input.pending_clarification !== undefined ? JSON.stringify(input.pending_clarification) : null;
+  const unrecognizedStreak = input.unrecognized_streak ?? 0;
 
   // Un solo INSERT ... ON CONFLICT evita que dos mensajes consecutivos creen
   // la misma conversación durante la carrera update-then-insert anterior.
   // nudge_sent_at se resetea a NULL siempre: un mensaje nuevo demuestra que el
   // cliente sigue ahi y el aviso pendiente deja de aplicar.
   const result = await pool.query(
-    `INSERT INTO conversations (tenant_id, phone_number, state, last_message, reservation_draft, order_draft, pending_switch, pending_clarification, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
+    `INSERT INTO conversations (tenant_id, phone_number, state, last_message, reservation_draft, order_draft, pending_switch, pending_clarification, unrecognized_streak, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(), NOW())
      ON CONFLICT (tenant_id, phone_number) DO UPDATE SET
        state = EXCLUDED.state,
        last_message = EXCLUDED.last_message,
@@ -110,10 +112,11 @@ export async function upsertConversation(tenantId: number, input: UpsertConversa
        order_draft = EXCLUDED.order_draft,
        pending_switch = EXCLUDED.pending_switch,
        pending_clarification = EXCLUDED.pending_clarification,
+       unrecognized_streak = EXCLUDED.unrecognized_streak,
        nudge_sent_at = NULL,
        updated_at = NOW()
      RETURNING ${COLUMNS}`,
-    [tenantId, input.phone_number, input.state, input.last_message, reservationDraft, orderDraft, pendingSwitch, pendingClarification],
+    [tenantId, input.phone_number, input.state, input.last_message, reservationDraft, orderDraft, pendingSwitch, pendingClarification, unrecognizedStreak],
   );
   return mapRow(result.rows[0]);
 }

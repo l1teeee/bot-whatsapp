@@ -89,14 +89,16 @@ export async function extractReservationInfo(
   draft: ReservationDraft,
   now: Date,
   timeZone: string,
-  restaurantName: string
+  restaurantName: string,
+  deadline?: number,
 ): Promise<ReservationExtraction | null> {
   if (!isOpenAiConfigured()) {
     return null;
   }
 
   try {
-    const content = await chatCompletionJson(buildPrompt(message, draft, now, timeZone, restaurantName));
+    const content = await chatCompletionJson(buildPrompt(message, draft, now, timeZone, restaurantName), deadline);
+    if (content === null) return null;
     const parsed = JSON.parse(content);
     return normalize(parsed);
   } catch (error) {

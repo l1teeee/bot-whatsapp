@@ -92,6 +92,9 @@ export interface Conversation {
   order_draft: OrderDraft | null;
   pending_switch: PendingSwitch | null;
   pending_clarification?: PendingClarification | null;
+  // Turnos seguidos donde el bot no entendio al cliente. Ver unrecognizedFallback
+  // en state-machine.ts para la escalada y migrations/014_unrecognized_streak.sql.
+  unrecognized_streak?: number;
   nudge_sent_at: Date | null;
   created_at: Date;
   updated_at: Date;
@@ -122,6 +125,7 @@ export interface UpsertConversationInput {
   order_draft?: OrderDraft | null;
   pending_switch?: PendingSwitch | null;
   pending_clarification?: PendingClarification | null;
+  unrecognized_streak?: number;
 }
 
 export interface ConversationContext {
@@ -132,6 +136,10 @@ export interface ConversationContext {
   orderDraft: OrderDraft | null;
   pendingSwitch: PendingSwitch | null;
   pendingClarification?: PendingClarification | null;
+  // Turnos seguidos sin entender al cliente hasta este mensaje (antes de
+  // procesarlo). unrecognizedFallback lo usa para decidir el nivel de
+  // escalada; los helpers que arman resultados lo resetean a 0 por defecto.
+  unrecognizedStreak?: number;
   restaurantName: string;
   menuLink: string | null;
   tenantTimeZone: string;
@@ -165,4 +173,7 @@ export interface StateMachineResult {
   // service lo persiste como null si no se especifica. Las respuestas que
   // conservan una pregunta usan preserveConversation y la arrastran.
   pendingClarification?: PendingClarification | null;
+  // Opcional: si no se especifica, el service lo persiste como 0 (se entendio
+  // el turno). Solo los caminos de "no entendi" lo ponen en un valor > 0.
+  unrecognizedStreak?: number;
 }

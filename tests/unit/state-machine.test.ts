@@ -50,6 +50,26 @@ const baseConversation: Conversation = {
   updated_at: testDate,
 };
 
+// tsconfig excluye tests/, asi que tsc no valida estos literales: sin este
+// helper los casos de abajo arman un ConversationContext al que le faltan
+// campos obligatorios (now, los drafts) y el hueco solo aparece en runtime.
+// Cada caso sigue pisando lo que necesita via overrides.
+function makeContext(overrides: Partial<ConversationContext> = {}): ConversationContext {
+  return {
+    conversation: baseConversation,
+    menuItems,
+    pendingOrder: null,
+    reservationDraft: null,
+    orderDraft: null,
+    pendingSwitch: null,
+    restaurantName: 'Test Restaurant',
+    menuLink: 'https://example.com/menu',
+    tenantTimeZone: 'America/El_Salvador',
+    now: testDate,
+    ...overrides,
+  };
+}
+
 describe('processMessage', () => {
   describe('INITIAL state', () => {
     // El menu se manda en la misma transicion que antes solo entraba a
@@ -58,13 +78,9 @@ describe('processMessage', () => {
     // puro (no matchea GREETING_REGEX) ni trae productos identificables, asi
     // que cae al comportamiento por defecto de INITIAL.
     it('transitions to TAKING_ORDER and sends menu', async () => {
-      const context: ConversationContext = {
-        conversation: baseConversation,
+      const context: ConversationContext = makeContext({
         menuItems,
-        pendingOrder: null,
-        restaurantName: 'Test Restaurant',
-        menuLink: 'https://example.com/menu',
-      };
+      });
 
       const result = await processMessage(ConversationState.INITIAL, 'Quiero pedir algo', context);
 
@@ -75,13 +91,9 @@ describe('processMessage', () => {
     });
 
     it('includes restaurant name in response', async () => {
-      const context: ConversationContext = {
-        conversation: baseConversation,
+      const context: ConversationContext = makeContext({
         menuItems,
-        pendingOrder: null,
-        restaurantName: 'Test Restaurant',
-        menuLink: 'https://example.com/menu',
-      };
+      });
 
       const result = await processMessage(ConversationState.INITIAL, 'Quiero pedir algo', context);
 
@@ -92,13 +104,9 @@ describe('processMessage', () => {
     // IA, y el estado se queda en INITIAL (no hay pedido ni reserva en curso
     // todavia).
     it('un saludo puro responde con el texto fijo, sin IA, y queda en INITIAL', async () => {
-      const context: ConversationContext = {
-        conversation: baseConversation,
+      const context: ConversationContext = makeContext({
         menuItems,
-        pendingOrder: null,
-        restaurantName: 'Test Restaurant',
-        menuLink: 'https://example.com/menu',
-      };
+      });
 
       const result = await processMessage(ConversationState.INITIAL, 'Hola', context);
 
@@ -112,11 +120,9 @@ describe('processMessage', () => {
 
   describe('MENU_SENT state (valor viejo del enum, recuperacion tras deploy)', () => {
     it('se trata como TAKING_ORDER: matchea productos si el mensaje ya los trae', async () => {
-      const context: ConversationContext = {
-        conversation: { ...baseConversation, state: ConversationState.MENU_SENT },
+      const context: ConversationContext = makeContext({
         menuItems,
-        pendingOrder: null,
-      };
+      });
 
       const result = await processMessage(ConversationState.MENU_SENT, '2 hamburguesas', context);
 
@@ -126,11 +132,9 @@ describe('processMessage', () => {
 
   describe('TAKING_ORDER state', () => {
     it('stays in TAKING_ORDER when text does not match any menu items', async () => {
-      const context: ConversationContext = {
-        conversation: { ...baseConversation, state: ConversationState.TAKING_ORDER },
+      const context: ConversationContext = makeContext({
         menuItems,
-        pendingOrder: null,
-      };
+      });
 
       const result = await processMessage(ConversationState.TAKING_ORDER, 'asdfasdf qwerty', context);
 
@@ -139,11 +143,9 @@ describe('processMessage', () => {
     });
 
     it('transitions to CONFIRMING when text matches menu items', async () => {
-      const context: ConversationContext = {
-        conversation: { ...baseConversation, state: ConversationState.TAKING_ORDER },
+      const context: ConversationContext = makeContext({
         menuItems,
-        pendingOrder: null,
-      };
+      });
 
       const result = await processMessage(ConversationState.TAKING_ORDER, '2 hamburguesas', context);
 
@@ -153,11 +155,9 @@ describe('processMessage', () => {
     });
 
     it('includes order summary in response when transitioning to CONFIRMING', async () => {
-      const context: ConversationContext = {
-        conversation: { ...baseConversation, state: ConversationState.TAKING_ORDER },
+      const context: ConversationContext = makeContext({
         menuItems,
-        pendingOrder: null,
-      };
+      });
 
       const result = await processMessage(ConversationState.TAKING_ORDER, '2 hamburguesas', context);
 
@@ -168,11 +168,10 @@ describe('processMessage', () => {
 
   describe('CONFIRMING state', () => {
     it('transitions to ORDER_PLACED on "si" confirmation', async () => {
-      const context: ConversationContext = {
-        conversation: { ...baseConversation, state: ConversationState.CONFIRMING },
+      const context: ConversationContext = makeContext({
         menuItems,
         pendingOrder: [{ menuItem: menuItems[0]!, quantity: 2 }],
-      };
+      });
 
       const result = await processMessage(ConversationState.CONFIRMING, 'si', context);
 
@@ -180,11 +179,10 @@ describe('processMessage', () => {
     });
 
     it('creates order in side effects on confirmation', async () => {
-      const context: ConversationContext = {
-        conversation: { ...baseConversation, state: ConversationState.CONFIRMING },
+      const context: ConversationContext = makeContext({
         menuItems,
         pendingOrder: [{ menuItem: menuItems[0]!, quantity: 2 }],
-      };
+      });
 
       const result = await processMessage(ConversationState.CONFIRMING, 'si', context);
 
@@ -193,11 +191,10 @@ describe('processMessage', () => {
     });
 
     it('includes ORDER_ID_PLACEHOLDER in response on confirmation', async () => {
-      const context: ConversationContext = {
-        conversation: { ...baseConversation, state: ConversationState.CONFIRMING },
+      const context: ConversationContext = makeContext({
         menuItems,
         pendingOrder: [{ menuItem: menuItems[0]!, quantity: 2 }],
-      };
+      });
 
       const result = await processMessage(ConversationState.CONFIRMING, 'si', context);
 
@@ -207,11 +204,10 @@ describe('processMessage', () => {
     });
 
     it('accepts "sí" with accent on confirmation', async () => {
-      const context: ConversationContext = {
-        conversation: { ...baseConversation, state: ConversationState.CONFIRMING },
+      const context: ConversationContext = makeContext({
         menuItems,
         pendingOrder: [{ menuItem: menuItems[0]!, quantity: 2 }],
-      };
+      });
 
       const result = await processMessage(ConversationState.CONFIRMING, 'sí', context);
 
@@ -219,11 +215,10 @@ describe('processMessage', () => {
     });
 
     it('accepts "ok" as confirmation', async () => {
-      const context: ConversationContext = {
-        conversation: { ...baseConversation, state: ConversationState.CONFIRMING },
+      const context: ConversationContext = makeContext({
         menuItems,
         pendingOrder: [{ menuItem: menuItems[0]!, quantity: 2 }],
-      };
+      });
 
       const result = await processMessage(ConversationState.CONFIRMING, 'ok', context);
 
@@ -231,11 +226,10 @@ describe('processMessage', () => {
     });
 
     it('transitions to TAKING_ORDER on "no" rejection', async () => {
-      const context: ConversationContext = {
-        conversation: { ...baseConversation, state: ConversationState.CONFIRMING },
+      const context: ConversationContext = makeContext({
         menuItems,
         pendingOrder: [{ menuItem: menuItems[0]!, quantity: 2 }],
-      };
+      });
 
       const result = await processMessage(ConversationState.CONFIRMING, 'no', context);
 
@@ -243,11 +237,10 @@ describe('processMessage', () => {
     });
 
     it('accepts "cancelar" as rejection', async () => {
-      const context: ConversationContext = {
-        conversation: { ...baseConversation, state: ConversationState.CONFIRMING },
+      const context: ConversationContext = makeContext({
         menuItems,
         pendingOrder: [{ menuItem: menuItems[0]!, quantity: 2 }],
-      };
+      });
 
       const result = await processMessage(ConversationState.CONFIRMING, 'cancelar', context);
 
@@ -255,11 +248,10 @@ describe('processMessage', () => {
     });
 
     it('stays in CONFIRMING on unrecognized response', async () => {
-      const context: ConversationContext = {
-        conversation: { ...baseConversation, state: ConversationState.CONFIRMING },
+      const context: ConversationContext = makeContext({
         menuItems,
         pendingOrder: [{ menuItem: menuItems[0]!, quantity: 2 }],
-      };
+      });
 
       const result = await processMessage(ConversationState.CONFIRMING, 'maybe later', context);
 
@@ -268,11 +260,9 @@ describe('processMessage', () => {
     });
 
     it('does not transition on confirmation if pendingOrder is null', async () => {
-      const context: ConversationContext = {
-        conversation: { ...baseConversation, state: ConversationState.CONFIRMING },
+      const context: ConversationContext = makeContext({
         menuItems,
-        pendingOrder: null,
-      };
+      });
 
       const result = await processMessage(ConversationState.CONFIRMING, 'si', context);
 
@@ -280,11 +270,10 @@ describe('processMessage', () => {
     });
 
     it('does not transition on confirmation if pendingOrder is empty', async () => {
-      const context: ConversationContext = {
-        conversation: { ...baseConversation, state: ConversationState.CONFIRMING },
+      const context: ConversationContext = makeContext({
         menuItems,
         pendingOrder: [],
-      };
+      });
 
       const result = await processMessage(ConversationState.CONFIRMING, 'si', context);
 
@@ -294,11 +283,9 @@ describe('processMessage', () => {
 
   describe('ORDER_PLACED state', () => {
     it('transitions to INITIAL on any message', async () => {
-      const context: ConversationContext = {
-        conversation: { ...baseConversation, state: ConversationState.ORDER_PLACED },
+      const context: ConversationContext = makeContext({
         menuItems,
-        pendingOrder: null,
-      };
+      });
 
       const result = await processMessage(ConversationState.ORDER_PLACED, 'Gracias', context);
 
@@ -306,11 +293,10 @@ describe('processMessage', () => {
     });
 
     it('clears pendingOrder', async () => {
-      const context: ConversationContext = {
-        conversation: { ...baseConversation, state: ConversationState.ORDER_PLACED },
+      const context: ConversationContext = makeContext({
         menuItems,
         pendingOrder: [{ menuItem: menuItems[0]!, quantity: 2 }],
-      };
+      });
 
       const result = await processMessage(ConversationState.ORDER_PLACED, 'Gracias', context);
 

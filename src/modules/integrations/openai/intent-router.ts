@@ -47,13 +47,15 @@ export async function routeConversationIntent(
   message: string,
   restaurantName: string,
   menuLink: string | null,
+  deadline?: number,
 ): Promise<IntentRouterResult | null> {
   if (!isOpenAiConfigured()) {
     return null;
   }
 
   try {
-    const content = await chatCompletionJson(buildPrompt(message, restaurantName, menuLink));
+    const content = await chatCompletionJson(buildPrompt(message, restaurantName, menuLink), deadline);
+    if (content === null) return null;
     const parsed = JSON.parse(content);
     return normalize(parsed);
   } catch (error) {

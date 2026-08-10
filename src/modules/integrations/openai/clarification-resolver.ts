@@ -112,6 +112,7 @@ export async function resolveClarificationChoice(
 
   try {
     const content = await chatCompletionJson(buildPrompt(message, request, restaurantName));
+    if (content === null) return null;
     return normalize(JSON.parse(content), new Set(request.options.map((option) => option.id)));
   } catch (error) {
     console.error('OpenAI clarification resolver error:', error instanceof Error ? error.message : error);
