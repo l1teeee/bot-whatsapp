@@ -30,10 +30,11 @@ const HUMAN_HANDOFF_REGEX =
 
 // Saludo fijo, no generado por IA: mismo motivo que el resto del primer
 // contacto, cero costo y cero superficie de manipulacion. El nombre viene
-// siempre de tenants.name (context.restaurantName), nunca hardcodeado.
-const WELCOME_GREETING = (restaurantName: string): string => `Hola! Bienvenido a ${restaurantName}! Que gusto tenerte por aqui.`;
+// siempre de tenants.name (context.restaurantName), nunca hardcodeado. Pocos
+// emojis a proposito (2), no un cartel: animado sin saturar el chat.
+const WELCOME_GREETING = (restaurantName: string): string => `Hola! 👋 Bienvenido a ${restaurantName}! 🎉 Que gusto tenerte por aqui.`;
 
-const THREE_OPTIONS_LIST = 'Puedo ayudarte con:\n1) Hacer un pedido\n2) Reservar una mesa\n3) Responder preguntas sobre el restaurante';
+const THREE_OPTIONS_LIST = 'Puedo ayudarte con:\n1) Hacer un pedido 🍽️\n2) Reservar una mesa 📅\n3) Responder preguntas sobre el restaurante ❓';
 
 function buildOrderSummary(items: ParsedItem[]): string {
   const lines = items.map((entry) => `- ${entry.quantity}x ${entry.menuItem.name}`);
@@ -504,7 +505,24 @@ export async function processMessage(
         };
       }
 
-      if (routed?.intent === 'faq' || routed?.intent === 'smalltalk') {
+      if (routed?.intent === 'smalltalk') {
+        // Texto fijo siempre, nunca el reply_text de la IA: un saludo es el
+        // primer contacto y tiene que verse igual de animado cada vez, sin
+        // depender de que el modelo respete tono/emojis/las 3 opciones.
+        return {
+          newState: ConversationState.INITIAL,
+          responseMessage: `${WELCOME_GREETING(context.restaurantName)}\n\n${THREE_OPTIONS_LIST}`,
+          sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
+          pendingOrder: null,
+          reservationDraft: null,
+          orderDraft: null,
+          pendingSwitch: null,
+        };
+      }
+
+      if (routed?.intent === 'faq') {
+        // Aca si se usa el reply_text de la IA: una pregunta puntual (horario,
+        // metodos de pago) necesita datos reales, no el saludo generico.
         return {
           newState: ConversationState.INITIAL,
           responseMessage: routed.reply_text ?? `${WELCOME_GREETING(context.restaurantName)}\n\n${THREE_OPTIONS_LIST}`,
