@@ -168,7 +168,9 @@ describe('Reservation State Machine', () => {
         now,
       };
 
-      const result = await processMessage(ConversationState.INITIAL, 'Hola', context);
+      // "Quiero pedir algo" no es saludo puro (GREETING_REGEX) ni trae
+      // productos identificables, cae al comportamiento por defecto.
+      const result = await processMessage(ConversationState.INITIAL, 'Quiero pedir algo', context);
       expect(result.newState).toBe(ConversationState.TAKING_ORDER);
     });
   });

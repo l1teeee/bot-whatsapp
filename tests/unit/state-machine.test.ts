@@ -54,7 +54,9 @@ describe('processMessage', () => {
   describe('INITIAL state', () => {
     // El menu se manda en la misma transicion que antes solo entraba a
     // MENU_SENT (fold): ya no hace falta un segundo mensaje de relleno para
-    // que el cliente reciba el menu real.
+    // que el cliente reciba el menu real. "Quiero pedir algo" no es saludo
+    // puro (no matchea GREETING_REGEX) ni trae productos identificables, asi
+    // que cae al comportamiento por defecto de INITIAL.
     it('transitions to TAKING_ORDER and sends menu', async () => {
       const context: ConversationContext = {
         conversation: baseConversation,
@@ -64,7 +66,7 @@ describe('processMessage', () => {
         menuLink: 'https://example.com/menu',
       };
 
-      const result = await processMessage(ConversationState.INITIAL, 'Hola', context);
+      const result = await processMessage(ConversationState.INITIAL, 'Quiero pedir algo', context);
 
       expect(result.newState).toBe(ConversationState.TAKING_ORDER);
       expect(result.sideEffects).toHaveLength(2);
@@ -81,9 +83,30 @@ describe('processMessage', () => {
         menuLink: 'https://example.com/menu',
       };
 
-      const result = await processMessage(ConversationState.INITIAL, 'Hola', context);
+      const result = await processMessage(ConversationState.INITIAL, 'Quiero pedir algo', context);
 
       expect(result.responseMessage).toContain('Test Restaurant');
+    });
+
+    // "Hola" es saludo puro: se responde con el texto fijo animado sin gastar
+    // IA, y el estado se queda en INITIAL (no hay pedido ni reserva en curso
+    // todavia).
+    it('un saludo puro responde con el texto fijo, sin IA, y queda en INITIAL', async () => {
+      const context: ConversationContext = {
+        conversation: baseConversation,
+        menuItems,
+        pendingOrder: null,
+        restaurantName: 'Test Restaurant',
+        menuLink: 'https://example.com/menu',
+      };
+
+      const result = await processMessage(ConversationState.INITIAL, 'Hola', context);
+
+      expect(result.newState).toBe(ConversationState.INITIAL);
+      expect(result.responseMessage).toContain('Test Restaurant');
+      expect(result.responseMessage).toContain('https://example.com/menu');
+      expect(result.sideEffects).toHaveLength(1);
+      expect(result.sideEffects[0]!.type).toBe('UPSERT_USER');
     });
   });
 

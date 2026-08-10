@@ -34,7 +34,24 @@ const HUMAN_HANDOFF_REGEX =
 // emojis a proposito (2), no un cartel: animado sin saturar el chat.
 const WELCOME_GREETING = (restaurantName: string): string => `Hola! 👋 Bienvenido a ${restaurantName}! 🎉 Que gusto tenerte por aqui.`;
 
-const THREE_OPTIONS_LIST = 'Puedo ayudarte con:\n1) Hacer un pedido 🍽️\n2) Reservar una mesa 📅\n3) Responder preguntas sobre el restaurante ❓';
+// Deteccion barata de saludo puro (sin IA): cubre los saludos tipicos en
+// espanol. No es exhaustiva a proposito -- si no cae aca, se sigue tratando
+// como intento de pedido/reserva/pregunta mas abajo, nunca se pierde un
+// mensaje real por no matchear un saludo.
+const GREETING_REGEX = /^(hola|holaa+|buenas|buen(os)? (dias|dia|tardes|tarde|noches|noche)|hey|que tal|hi|hello)\W*$/i;
+
+function threeOptionsList(menuLink: string | null): string {
+  const menuOption = menuLink ? `4) Ver el menu 📋: ${menuLink}` : '';
+  return [
+    'Puedo ayudarte con:',
+    '1) Hacer un pedido 🍽️',
+    '2) Reservar una mesa 📅',
+    '3) Responder preguntas sobre el restaurante ❓',
+    menuOption,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
 
 function buildOrderSummary(items: ParsedItem[]): string {
   const lines = items.map((entry) => `- ${entry.quantity}x ${entry.menuItem.name}`);
@@ -495,6 +512,21 @@ export async function processMessage(
         };
       }
 
+      // Saludo puro detectado sin IA: mismo texto fijo que la rama smalltalk
+      // de abajo, pero sin gastar una llamada a OpenAI para algo que un regex
+      // ya resuelve con certeza.
+      if (GREETING_REGEX.test(message.trim())) {
+        return {
+          newState: ConversationState.INITIAL,
+          responseMessage: `${WELCOME_GREETING(context.restaurantName)}\n\n${threeOptionsList(context.menuLink)}`,
+          sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
+          pendingOrder: null,
+          reservationDraft: null,
+          orderDraft: null,
+          pendingSwitch: null,
+        };
+      }
+
       const routed = await routeConversationIntent(message, context.restaurantName, context.menuLink);
 
       if (routed?.intent === 'reservation') {
@@ -511,7 +543,7 @@ export async function processMessage(
         // depender de que el modelo respete tono/emojis/las 3 opciones.
         return {
           newState: ConversationState.INITIAL,
-          responseMessage: `${WELCOME_GREETING(context.restaurantName)}\n\n${THREE_OPTIONS_LIST}`,
+          responseMessage: `${WELCOME_GREETING(context.restaurantName)}\n\n${threeOptionsList(context.menuLink)}`,
           sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
           pendingOrder: null,
           reservationDraft: null,
@@ -525,7 +557,7 @@ export async function processMessage(
         // metodos de pago) necesita datos reales, no el saludo generico.
         return {
           newState: ConversationState.INITIAL,
-          responseMessage: routed.reply_text ?? `${WELCOME_GREETING(context.restaurantName)}\n\n${THREE_OPTIONS_LIST}`,
+          responseMessage: routed.reply_text ?? `${WELCOME_GREETING(context.restaurantName)}\n\n${threeOptionsList(context.menuLink)}`,
           sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
           pendingOrder: null,
           reservationDraft: null,
@@ -544,7 +576,7 @@ export async function processMessage(
       if (routed?.intent === 'unclear') {
         return {
           newState: ConversationState.INITIAL,
-          responseMessage: `${WELCOME_GREETING(context.restaurantName)}\n\n${THREE_OPTIONS_LIST}\n\nContame que necesitas.`,
+          responseMessage: `${WELCOME_GREETING(context.restaurantName)}\n\n${threeOptionsList(context.menuLink)}\n\nContame que necesitas.`,
           sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
           pendingOrder: null,
           reservationDraft: null,
@@ -560,7 +592,7 @@ export async function processMessage(
       const menuLinkLine = context.menuLink ? `\n\nPuedes ver el menu completo aqui: ${context.menuLink}` : '';
       return {
         newState: ConversationState.TAKING_ORDER,
-        responseMessage: `${WELCOME_GREETING(context.restaurantName)}${menuLinkLine}\n\n${THREE_OPTIONS_LIST}\n\nContame que te gustaria pedir (ej: "2 hamburguesas, 1 coca cola").`,
+        responseMessage: `${WELCOME_GREETING(context.restaurantName)}${menuLinkLine}\n\n${threeOptionsList(context.menuLink)}\n\nContame que te gustaria pedir (ej: "2 hamburguesas, 1 coca cola").`,
         sideEffects: [
           { type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number },
           { type: 'SEND_MENU', phoneNumber: context.conversation.phone_number, items: context.menuItems },
@@ -788,7 +820,7 @@ export async function processMessage(
     default: {
       return {
         newState: ConversationState.INITIAL,
-        responseMessage: `${WELCOME_GREETING(context.restaurantName)}\n\n${THREE_OPTIONS_LIST}`,
+        responseMessage: `${WELCOME_GREETING(context.restaurantName)}\n\n${threeOptionsList(context.menuLink)}`,
         sideEffects: [],
         pendingOrder: null,
         reservationDraft: null,
