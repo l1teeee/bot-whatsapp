@@ -543,7 +543,7 @@ function isOrderStatusQuestion(message: string): boolean {
 function stripOrderUpdatePrefix(message: string): string {
   return stripGreetingPrefix(message)
     .replace(
-      /^(?:(?:yo|pues)\s+)?(?:quiero\s+)?(?:agregar|agregale|agregame|anadir|añadir|suma|sumale|sumame|poner|poneme|ponle|dejar|dejale|dejame|quitar|quita|eliminar|elimina|borrar|borra|cambiar|cambia|modificar|modifica|corregir|corrige|ajustar|ajusta|reemplazar|reemplaza)\b\s*/i,
+      /^(?:(?:yo|pues)\s+)?(?:quiero\s+)?(?:agrega|agregar|agregale|agregame|anade|añade|anadir|añadir|suma|sumar|sumale|sumame|pon|pone|ponga|poner|poneme|ponme|ponle|coloca|colocar|coloque|mete|meter|deja|dejar|dejale|dejame|quitar|quita|eliminar|elimina|borrar|borra|cambiar|cambia|modificar|modifica|corregir|corrige|ajustar|ajusta|reemplazar|reemplaza)\b\s*/i,
       '',
     )
     .replace(/^(?:algo|una cosa)\s+mas\b[\s,:-]*/i, '')
@@ -619,6 +619,22 @@ function resolveExistingOrderItemId(
   return oldItem?.menu_item_id ?? null;
 }
 
+function deterministicQuantityHints(message: string, menuItems: MenuItem[]): Map<number, number> {
+  const parsedItems = parseOrderText(message, menuItems);
+  return new Map(
+    (parsedItems ?? [])
+      // La cantidad 1 puede ser el valor por defecto del parser cuando solo
+      // menciona un producto (por ejemplo, "cambia la coca"). Solo usamos
+      // como correccion automatica las cantidades mayores a 1, que son la
+      // senal inequívoca del caso que la IA suele perder ("2 pupusas").
+      .filter((entry) => entry.quantity > 1)
+      .map((entry) => [
+      entry.menuItem.id,
+      Math.min(20, Math.max(1, Math.round(entry.quantity))),
+      ]),
+  );
+}
+
 function cleanOrderNote(message: string): string {
   return message
     .trim()
@@ -685,6 +701,7 @@ function mergeExistingOrderExtraction(
   let items = extraction.clear_all ? [] : [...currentDraft.items];
   const normalized = normalizeForMatching(message);
   const replaceIntent = /\b(cambia|cambiar|modifica|modificar|corrige|corregir|ajusta|ajustar|edita|editar|actualiza|actualizar|deja|dejar|reemplaza|reemplazar)\b/.test(normalized);
+  const quantityHints = deterministicQuantityHints(message, menuItems);
 
   for (const removal of extraction.remove_items) {
     const resolvedId = resolveExistingOrderItemId(removal, order, menuItems);
@@ -694,7 +711,7 @@ function mergeExistingOrderExtraction(
   for (const addition of extraction.add_or_update_items) {
     const resolvedId = resolveExistingOrderItemId(addition, order, menuItems);
     if (resolvedId === null) continue;
-    const quantity = Math.min(20, Math.max(1, addition.quantity));
+    const quantity = quantityHints.get(resolvedId) ?? Math.min(20, Math.max(1, addition.quantity));
     const existingIndex = items.findIndex((item) => item.menu_item_id === resolvedId);
     if (existingIndex >= 0) {
       items[existingIndex] = {
@@ -1101,6 +1118,7 @@ export async function processMessage(
     }
 
     let items = extraction.clear_all ? [] : [...currentDraft.items];
+    const quantityHints = deterministicQuantityHints(message, context.menuItems);
 
     for (const removal of extraction.remove_items) {
       const resolvedId = resolveHintedItemId(removal, context.menuItems);
@@ -1113,10 +1131,11 @@ export async function processMessage(
       const resolvedId = resolveHintedItemId(add, context.menuItems);
       if (resolvedId === null) continue;
       const existingIndex = items.findIndex((item) => item.menu_item_id === resolvedId);
+      const quantity = quantityHints.get(resolvedId) ?? Math.min(20, Math.max(1, Math.round(add.quantity)));
       if (existingIndex >= 0) {
-        items[existingIndex] = { menu_item_id: resolvedId, quantity: add.quantity };
+        items[existingIndex] = { menu_item_id: resolvedId, quantity };
       } else {
-        items.push({ menu_item_id: resolvedId, quantity: add.quantity });
+        items.push({ menu_item_id: resolvedId, quantity });
       }
     }
 

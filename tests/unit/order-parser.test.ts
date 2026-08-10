@@ -32,6 +32,15 @@ const menuItems: MenuItem[] = [
     available: true,
     created_at: testDate,
   },
+  {
+    id: 4,
+    name: 'Pupusa',
+    description: null,
+    price: 1.5,
+    category: 'comida',
+    available: true,
+    created_at: testDate,
+  },
 ];
 
 describe('parseOrderText', () => {
@@ -90,6 +99,21 @@ describe('parseOrderText', () => {
     const result = parseOrderText('dos hamburguesas', menuItems);
     expect(result).not.toBeNull();
     expect(result).toHaveLength(1);
+    expect(result![0]!.quantity).toBe(2);
+  });
+
+  it.each([
+    'quiero 2 pupusas',
+    'dame 2 pupusas',
+    'agrega 2 pupusas',
+    'coloque 2 pupusas',
+    'quiero colocar 2 pupusas',
+    'me da dos pupusas',
+    '2 pupusas, por favor',
+  ])('preserves the quantity in natural phrasing: %s', (message) => {
+    const result = parseOrderText(message, menuItems, undefined, true);
+    expect(result).toHaveLength(1);
+    expect(result![0]!.menuItem.id).toBe(4);
     expect(result![0]!.quantity).toBe(2);
   });
 

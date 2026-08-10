@@ -45,6 +45,16 @@ const menuItems: MenuItem[] = [
     available: true,
     created_at: now,
   },
+  {
+    id: 4,
+    tenant_id: 1,
+    name: 'Pupusa',
+    description: null,
+    price: 1.5,
+    category: 'comida',
+    available: true,
+    created_at: now,
+  },
 ];
 
 const baseConversation: Conversation = {
@@ -113,6 +123,29 @@ describe('seguimiento y cambios despues de crear un pedido', () => {
         { menu_item_id: 1, name: 'Hamburguesa Clasica', quantity: 2, unit_price: 8.5 },
         { menu_item_id: 2, name: 'Coca Cola', quantity: 1, unit_price: 2 },
       ]);
+    }
+  });
+
+  it.each(['agrega 2 pupusas', 'coloque 2 pupusas'])('corrige una cantidad menor devuelta por IA usando el numero explicito del mensaje: %s', async (message) => {
+    mockedOrderExtraction.mockResolvedValueOnce({
+      add_or_update_items: [{ menu_item_id: 4, name_hint: 'pupusas', quantity: 1 }],
+      remove_items: [],
+      notes: null,
+      clear_all: false,
+      switch_intent: null,
+      off_flow_reply: null,
+    });
+
+    const result = await processMessage(
+      ConversationState.ORDER_PLACED,
+      message,
+      contextWith(pendingOrder()),
+    );
+
+    const update = result.sideEffects.find((effect) => effect.type === 'UPDATE_ORDER');
+    expect(update?.type).toBe('UPDATE_ORDER');
+    if (update?.type === 'UPDATE_ORDER') {
+      expect(update.items.find((item) => item.menu_item_id === 4)?.quantity).toBe(2);
     }
   });
 

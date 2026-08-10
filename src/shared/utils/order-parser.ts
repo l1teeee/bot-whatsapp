@@ -7,6 +7,13 @@ export interface ParsedItem {
 
 const DEFAULT_MATCH_THRESHOLD = 0.6;
 
+// El cliente suele anteponer una petición natural al número: "dame 2",
+// "quiero 2", "agrega 2". Si no quitamos ese prefijo, el fuzzy match puede
+// reconocer el producto pero extractQuantityAndName cae silenciosamente en
+// la cantidad por defecto (1).
+const LEADING_ORDER_PREFIX_REGEX = /^(?:(?:por favor|porfa|porfavor|quiero pedir|quiero ordenar|me gustaria pedir|me gustaría pedir|voy a pedir|voy a ordenar|me das|me da|dame|quiero|quisiera|querria|querría|para mi|para mí|agrega|agregar|agregale|agregame|anade|añade|anadir|añadir|suma|sumar|sumale|sumame|pon|pone|ponga|poner|poneme|ponme|ponle|coloca|colocar|coloque|mete|meter|deja|dejame)\s+)+/i;
+const TRAILING_ORDER_POLITENESS_REGEX = /\s+(?:por favor|porfa|porfavor|gracias|muchas gracias)$/i;
+
 export const SPANISH_NUMBER_WORDS: Record<string, number> = {
   un: 1,
   uno: 1,
@@ -79,7 +86,10 @@ function findBestMatch(candidate: string, menuItems: MenuItem[]): { item: MenuIt
 }
 
 function extractQuantityAndName(segment: string): { quantity: number; name: string } {
-  const trimmed = segment.trim();
+  const trimmed = segment.trim()
+    .replace(LEADING_ORDER_PREFIX_REGEX, '')
+    .replace(TRAILING_ORDER_POLITENESS_REGEX, '')
+    .trim();
   const digitMatch = trimmed.match(/^(\d+)\s*x?\s*(.+)$/i);
   if (digitMatch && digitMatch[1] && digitMatch[2]) {
     return { quantity: parseInt(digitMatch[1], 10), name: digitMatch[2] };
@@ -92,6 +102,11 @@ function extractQuantityAndName(segment: string): { quantity: number; name: stri
   }
 
   return { quantity: 1, name: trimmed };
+}
+
+function isIgnorableOrderSegment(segment: string): boolean {
+  const normalizedSegment = normalize(segment);
+  return /^(por favor|porfa|porfavor|gracias|muchas gracias|ok|dale)$/.test(normalizedSegment);
 }
 
 // Pura y exportada a proposito (mismo criterio que shouldCreateEvent en
@@ -167,6 +182,7 @@ export function parseOrderText(
   let confidentMatchCount = 0;
 
   for (const segment of segments) {
+    if (isIgnorableOrderSegment(segment)) continue;
     const { quantity, name } = extractQuantityAndName(segment);
     if (!name.trim()) continue;
 
