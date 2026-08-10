@@ -15,7 +15,7 @@ import type { Conversation } from './conversations.types';
 const NUDGE_AFTER_MINUTES = 2;
 const AUTO_CLOSE_AFTER_NUDGE_MINUTES = 5;
 
-const NUDGE_MESSAGE = 'Seguis ahi? Si necesitas mas tiempo no hay problema, cuando quieras continuar seguimos donde quedamos.';
+const NUDGE_MESSAGE = '¿Seguís por ahí? 😊 Si necesitás más tiempo, no hay problema. Cuando quieras, continuamos desde donde quedamos.';
 
 // Cuantas conversaciones se procesan en paralelo por tick. Un for-of secuencial
 // tardaria segundos por conversacion (query de tenant + request HTTP a Meta con

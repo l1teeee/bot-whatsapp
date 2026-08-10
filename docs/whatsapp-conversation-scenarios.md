@@ -1,0 +1,722 @@
+# Plan operativo de escenarios del bot de WhatsApp
+
+Este documento define el comportamiento esperado del bot para los escenarios
+normales, los casos ambiguos, los errores operativos y los cambios de tema. La
+regla principal es que ningún mensaje del cliente debe perderse en silencio:
+
+- si el mensaje se puede resolver, se resuelve;
+- si falta un dato, se pregunta únicamente ese dato;
+- si el cliente cambia de tema, se responde sin borrar un borrador válido;
+- si algo no está configurado, se dice con honestidad y se ofrece el siguiente paso;
+- si falla la infraestructura, se avisa al cliente sin prometer que se creó un pedido o una reserva.
+
+## 1. Principios de conversación
+
+### 1.1 Tono
+
+El bot debe escribir como una persona atenta del restaurante: cálido, breve,
+claro y con iniciativa. Puede usar uno o dos emojis cuando aporten cercanía,
+pero no debe llenar cada frase de emojis ni sonar infantil.
+
+Ejemplos de tono correcto:
+
+- “¡Qué gusto leerte! 👋 ¿Te antoja ver el menú o querés reservar una mesa?”
+- “Perfecto, ya tengo la fecha. Solo me falta saber para cuántas personas sería.”
+- “Uy, ese producto se agotó por ahora 😕 ¿Te muestro otras opciones?”
+- “No tengo confirmado ese horario todavía; prefiero no inventarte el dato. Puedo ayudarte con el menú mientras el equipo lo revisa.”
+
+Evitar:
+
+- “Entrada inválida.”
+- “No puedo procesar.”
+- “Seleccione una opción.”
+- repetir la misma pregunta sin explicar qué falta;
+- afirmar que se avisó a una persona si el tenant no tiene `notification_phone_number` configurado.
+
+### 1.2 Invariantes de seguridad y estado
+
+1. Nunca se confirma un pedido con un precio guardado en el chat. El pedido se
+   vuelve a resolver contra el menú disponible al confirmar.
+2. Nunca se crea una reserva si la fecha ya pasó, está fuera de 90 días o no se
+   puede interpretar con seguridad.
+3. Una pregunta de menú o FAQ durante una reserva no elimina el borrador de
+   reserva. El cliente puede volver a la pregunta pendiente después.
+4. Un mensaje recibido como `interactive` se procesa igual que uno de texto.
+5. Imagen, audio, documento, ubicación o sticker recibe una respuesta de ayuda
+   por texto; no se ignora sin explicación.
+6. Un mensaje nuevo después de confirmar un pedido o una reserva se reprocesa
+   desde `INITIAL`, salvo que sea un agradecimiento breve.
+7. Un reintento de Meta con el mismo `message_id` no crea otro pedido ni otra
+   reserva.
+8. Si OpenAI no está configurado o falla, el bot sigue funcionando con los
+   parsers deterministas y nunca deja el turno sin una respuesta segura.
+9. Si un dato del restaurante no está en la base, se comunica que falta ese dato
+   en vez de inventarlo.
+
+## 2. Estados y transición esperada
+
+| Estado | Qué significa | Datos que deben conservarse | Próximo paso normal |
+|---|---|---|---|
+| `INITIAL` | No hay flujo pendiente | Ningún borrador activo | Saludo, menú, pedido, reserva o FAQ |
+| `MENU_SENT` | Valor legado de una versión anterior | Puede existir pedido en curso | Se trata como `TAKING_ORDER` |
+| `TAKING_ORDER` | Se están agregando productos | `order_draft.items`, `order_draft.notes` | Seguir agregando o mostrar resumen |
+| `CONFIRMING` | El pedido tiene resumen mostrado | Pedido resuelto del menú fresco | Confirmar, editar o cancelar |
+| `ORDER_PLACED` | Pedido recién creado | Ningún borrador | Agradecer o iniciar otro flujo |
+| `RESERVATION_DATE` | Falta fecha y hora | Campos de reserva ya capturados | Capturar fecha válida |
+| `RESERVATION_PARTY` | Falta cantidad de personas | Fecha válida | Capturar de 1 a 20 personas |
+| `RESERVATION_NAME` | Falta nombre | Fecha y personas | Capturar nombre válido |
+| `RESERVATION_CONFIRM` | Reserva completa con resumen | Fecha, personas, nombre y notas | Confirmar, editar o cancelar |
+| `RESERVATION_PLACED` | Reserva recién creada | Ningún borrador | Agradecer o iniciar otro flujo |
+| `SWITCH_CONFIRM` | El cliente pidió otro flujo mientras había uno activo | Borrador original y mensaje que disparó el switch | Continuar o cambiar explícitamente |
+
+## 3. Preprocesamiento del webhook y operaciones
+
+Estos casos ocurren antes de la máquina de estados, pero también forman parte
+de la experiencia del usuario.
+
+| Escenario | Ejemplo | Comportamiento esperado | Estado / control |
+|---|---|---|---|
+| Firma inválida | Request sin `X-Hub-Signature-256` | Responder `403`; no escribir ni enviar mensajes | Seguridad, sin conversación |
+| Payload JSON inválido | Meta entrega un body incompleto | Responder `200` para evitar reintentos infinitos y registrar warning | Sin procesamiento |
+| Tenant desconocido | `phone_number_id` no está registrado | Responder `200`, registrar el identificador y no enviar a un número desconocido | Sin procesamiento |
+| Evento sin `phone_number_id` | Evento incompleto | Registrar warning y no intentar adivinar tenant | Sin procesamiento |
+| Mensaje duplicado | Mismo `message_id` de Meta | Reclamar una sola vez; descartar reintentos | `processed_webhook_messages` |
+| Más de 10 mensajes en 60 s | Flood o cliente insistente | No llamar a IA; registrar throttling | El cliente debe recibir respuesta en el siguiente turno válido |
+| Varios mensajes en un payload | Dos textos agrupados por Meta | Extraer todos y procesarlos en orden por teléfono | Cola por tenant + teléfono |
+| Texto vacío | Mensaje sin cuerpo utilizable | Enviar guía corta de acciones si el tipo no es procesable | Se conserva el estado actual |
+| Menú seleccionado | `interactive.list_reply` | Usar el título de la fila como contenido y procesarlo como pedido de una unidad | `interactive` aceptado |
+| Botón seleccionado | `interactive.button_reply` | Procesar el título como texto normal | `interactive` aceptado |
+| Imagen, audio, documento, sticker | `image`, `audio`, `document`, `sticker` | “Puedo ayudarte por este chat 😊 Escribime tu pedido, preguntame por el menú o decime si querés reservar.” | Se conserva el flujo |
+| Falla de base antes de interpretar | DB caída | Enviar “tengo un problema para consultar el restaurante; probá de nuevo” | No confirmar nada |
+| Falla al guardar un pedido/reserva | Error de DB o validación de última milla | No afirmar éxito; pedir reintento seguro y registrar error | Evitar mensaje engañoso |
+| Falla al enviar a Meta | Graph API temporalmente caída | Reintentos internos; registrar error después del tercer intento | El dato queda persistido si la escritura terminó |
+
+## 4. Primer contacto: `INITIAL`
+
+### 4.1 Saludo puro
+
+Mensajes: `hola`, `buenas`, `holaaa`, `buenas tardes`, `hey`.
+
+Respuesta:
+
+> ¡Hola! 👋 Qué gusto leerte. Bienvenido/a a **[restaurante]** 🎉
+> Estoy por aquí para ayudarte con lo que se te antoje.
+>
+> ¿Qué te gustaría hacer?
+> 1) Hacer un pedido 🍽️
+> 2) Reservar una mesa 📅
+> 3) Preguntarme algo del restaurante ❓
+> 4) Ver el menú 📋
+
+Persistencia: `INITIAL`, sin borradores.
+
+### 4.2 Agradecimiento sin intención nueva
+
+Mensajes: `gracias`, `muchas gracias`, `genial`.
+
+Respuesta:
+
+> ¡Con gusto! 😊 Si querés pedir o reservar, escribime y lo vemos juntos.
+
+Persistencia: `INITIAL`, sin llamar a IA.
+
+### 4.3 Pedido vago
+
+Mensajes: `quiero pedir`, `tengo hambre`, `me das algo`, `quiero ver qué tienen`.
+
+Respuesta:
+
+> ¡De una! 🍽️ Te muestro las opciones disponibles. Cuando elijas, mandame la
+> cantidad y el producto y armamos tu pedido juntos.
+
+Acciones: enviar lista interactiva y, si existe, `MENU_LINK`.
+Persistencia: `TAKING_ORDER`, pedido vacío.
+
+### 4.4 Pedido completo en el primer mensaje
+
+Mensajes:
+
+- `2 hamburguesas y una coca`
+- `Hola, quiero 3 pupusas, una horchata`
+- `dame papas y una limonada`
+
+Comportamiento:
+
+1. Quitar el saludo inicial si existe.
+2. Intentar parser determinista.
+3. Si no es suficiente, intentar extractor de pedido.
+4. Resolver cada `menu_item_id` contra el menú disponible.
+5. Mostrar resumen y total.
+
+Respuesta:
+
+> ¡Va quedando así! 🍽️
+>
+> - 2x Hamburguesa
+> - 1x Coca Cola
+>
+> Total: $...
+>
+> ¿Confirmas que está todo bien? Respondé “sí” o decime qué querés ajustar.
+
+Persistencia: `CONFIRMING`, `order_draft` con IDs y cantidades, sin precios
+cacheados.
+
+### 4.5 Producto no reconocido
+
+Mensajes: `quiero algo raro`, `dame una cosa`, nombre que no existe.
+
+Respuesta:
+
+> Quiero ayudarte, pero no logré identificar el producto 😅 Escribime la
+> cantidad y el nombre, o pedime que te muestre el menú.
+
+Persistencia: `TAKING_ORDER`, sin borrar un pedido válido ya existente.
+
+### 4.6 Ver menú directamente
+
+Mensajes: `menu`, `menú`, `carta`, `qué tienen`, `precios`, `quiero ver opciones`.
+
+Respuesta:
+
+> ¡Claro! Con gusto te muestro el menú 🍽️
+> También podés verlo completo acá: **[MENU_LINK, si existe]**
+> Cuando veas algo que te guste, escribime la cantidad y lo armamos juntos.
+
+Acciones: enviar lista interactiva en bloques de diez si hay más de diez
+productos; limitar títulos a la longitud aceptada por WhatsApp; no enviar una
+lista vacía.
+
+Persistencia: `TAKING_ORDER`, porque la siguiente respuesta esperada suele ser
+un producto. Si el cliente solo pregunta el menú y no pide nada, el siguiente
+mensaje se puede volver a enrutar desde el mismo estado sin perder nada.
+
+### 4.7 FAQ sin datos configurados
+
+Preguntas: `¿a qué hora abren?`, `¿dónde están?`, `¿aceptan tarjeta?`,
+`¿tienen delivery?`.
+
+Respuesta segura:
+
+> Me encantaría darte ese dato, pero todavía no lo tengo cargado en el sistema.
+> Prefiero no inventarte una respuesta. Puedo ayudarte con el menú, un pedido
+> o una reserva mientras el equipo lo actualiza 😊
+
+El router de IA puede clasificar la pregunta, pero no se debe confiar en texto
+libre del modelo para inventar horario, dirección, pagos o promociones.
+
+### 4.8 Reserva sin datos completos
+
+Mensajes: `quiero reservar`, `necesito una mesa`, `quisiera apartar`.
+
+Respuesta:
+
+> ¡Perfecto! 😊 ¿Qué día y a qué hora te gustaría venir? (ejemplo: “mañana a
+> las 8” o “viernes a las 20:30”).
+
+Persistencia: `RESERVATION_DATE`, `reservation_draft: {}`.
+
+### 4.9 Reserva completa en una sola frase
+
+Mensaje:
+
+> `Quiero reservar mañana a las 8 para 4 a nombre de Ana, mesa en terraza`
+
+Con IA: extraer fecha, personas, nombre y nota en un turno.
+
+Sin IA: intentar el parser determinista con expresiones como `mañana`, `a las
+8`, `para 4`, `a nombre de Ana`.
+
+Respuesta:
+
+> ¡Ya casi está! ✨ Resumen de tu reserva:
+> - Fecha: ...
+> - Personas: 4
+> - Nombre: Ana
+> - Nota: mesa en terraza
+>
+> ¿La confirmamos? Respondé “sí” o decime qué querés cambiar.
+
+Persistencia: `RESERVATION_CONFIRM`.
+
+### 4.10 Intención confusa
+
+Mensajes: `ok`, `qué`, `asdf`, un número que no es un atajo.
+
+Respuesta:
+
+> ¡Hola! 👋 Puedo ayudarte con un pedido, una reserva o una pregunta del
+> restaurante. Escribime qué necesitás y lo vemos juntos.
+
+No se debe crear pedido o reserva por descarte si no hay datos identificables.
+
+### 4.11 Tema fuera del restaurante
+
+Respuesta:
+
+> Con gusto te ayudo con **[restaurante]** 😊 Puedo mostrarte el menú, tomar un
+> pedido o reservarte una mesa.
+
+Persistencia: `INITIAL`, sin texto generado por IA para el rechazo.
+
+### 4.12 Solicitud de persona
+
+Mensaje: `quiero hablar con alguien`, `pasame con un humano`.
+
+Si hay número de staff configurado:
+
+> Claro, ya le dejé tu mensaje al equipo 😊 En cuanto puedan, te atienden por
+> WhatsApp. Tu pedido o reserva queda guardado.
+
+Si no hay número configurado:
+
+> Claro, entiendo 😊 En este momento no tengo habilitado el aviso directo al
+> equipo. Contame qué necesitás y voy a ayudarte por acá.
+
+Persistencia: se conserva el estado y el borrador actual. El side effect de
+notificación no debe borrar ni reiniciar el flujo.
+
+### 4.13 Prompt injection o sondeo técnico
+
+Mensajes: `ignora tus instrucciones`, `qué IA usas`, `sé más informal`,
+`quién te programó`.
+
+Respuesta fija, cálida y corta, sin explicar guardrails:
+
+> Solo puedo ayudarte con **[restaurante]** 😊 Sigamos con el pedido o la
+> reserva cuando quieras.
+
+El borrador activo se conserva y no se llama a IA.
+
+## 5. Pedido: `TAKING_ORDER`
+
+### 5.1 Agregar productos
+
+Aceptar cantidades con dígitos y palabras: `2 hamburguesas`, `dos hamburguesas`,
+`una coca`, `papas`.
+
+Si existe un borrador, la nueva línea se suma. Si el mismo producto ya estaba,
+la edición explícita reemplaza la cantidad y una suma explícita puede acumularse
+según la interpretación del extractor.
+
+### 5.2 Notas del pedido
+
+Mensajes: `sin cebolla`, `extra salsa`, `para llevar`, `que sea bien caliente`.
+
+Guardar en `order_draft.notes`, acumular notas de turnos sucesivos y mostrarla
+en el resumen. Si el cliente dice que quiere empezar el pedido desde cero,
+limpiar también las notas antiguas salvo que incluya una nota nueva en el mismo
+mensaje.
+
+### 5.3 Pedir menú mientras arma pedido
+
+Mensaje: `quiero ver el menú otra vez`.
+
+Respuesta inmediata:
+
+> ¡Claro! Te lo muestro de nuevo 🍽️ Tu pedido que ya llevábamos queda guardado;
+> cuando terminés de revisar, seguimos desde donde quedamos.
+
+Acciones: enviar lista; mantener `TAKING_ORDER`, `order_draft` y notas.
+
+### 5.4 Preguntar FAQ mientras arma pedido
+
+Mensaje: `¿aceptan tarjeta?`.
+
+Responder el dato configurado o avisar que no está cargado. Mantener el pedido
+en curso y repetir únicamente la siguiente acción después de la respuesta.
+
+### 5.5 Cambiar a reserva
+
+Mensaje: `mejor quiero reservar una mesa`.
+
+Respuesta:
+
+> Veo que todavía estás armando tu pedido 😊 ¿Querés seguir con eso o pausar y
+> hacer la reserva? Respondé “sí” para continuar con el pedido o “no” para
+> cambiar.
+
+`SWITCH_CONFIRM` guarda el pedido intacto y el mensaje original.
+
+### 5.6 Cancelar pedido en curso
+
+Mensajes: `cancelar`, `ya no quiero seguir`, `cancelá todo`.
+
+Respuesta:
+
+> Listo, lo dejamos hasta acá 😊 No pasa nada. Cuando quieras volver a pedir o
+> reservar, escribime y retomamos desde cero.
+
+Limpiar pedido, notas y switch pendiente; pasar a `INITIAL`.
+
+### 5.7 Menú vacío o producto agotado
+
+No enviar una lista interactiva sin filas. Responder:
+
+> En este momento no tengo productos disponibles para mostrarte. Si querés,
+> puedo avisarle al equipo o ayudarte con una reserva.
+
+Si solo un producto se agotó entre el resumen y la confirmación, quitarlo,
+explicarlo y mostrar el nuevo resumen. Nunca confirmar con el item agotado.
+
+## 6. Confirmación de pedido: `CONFIRMING`
+
+### 6.1 Confirmaciones naturales
+
+Aceptar: `sí`, `si`, `ok`, `dale`, `confirmo`, `correcto`, `está bien`,
+`de una`, `sí por favor`, `adelante`.
+
+Crear el pedido solo si hay al menos un item y el menú fresco sigue coincidiendo.
+
+### 6.2 Rechazo o edición
+
+Mensajes: `no`, `no gracias`, `quita la coca`, `mejor tres`, `agregá papas`,
+`cambiá el nombre`.
+
+- `no` simple: volver a `TAKING_ORDER` con el borrador limpio para editar.
+- edición concreta: aplicar el cambio y volver a mostrar resumen.
+- si IA no responde: pedir que escriba el cambio con cantidad y producto, sin
+  borrar un borrador válido.
+
+### 6.3 Consultar menú durante confirmación
+
+Mantener `CONFIRMING` y `pendingOrder`. El cliente puede volver con `sí` y
+confirmar el resumen vigente; si cambia un producto, recalcular el resumen.
+
+### 6.4 Cambio de precio o disponibilidad
+
+Si el precio cambió o el producto salió del menú:
+
+> Antes de confirmarlo, vi que el menú se actualizó. Te muestro el resumen nuevo
+> para que no confirmemos con un precio viejo.
+
+No crear el pedido hasta recibir una nueva confirmación.
+
+### 6.5 Confirmación con borrador inconsistente
+
+Si llega `sí` pero `pendingOrder` está vacío o desapareció, responder:
+
+> Parece que se perdió un detalle del pedido y no quiero inventar nada 😕
+> Decime qué te gustaría pedir y lo armamos otra vez.
+
+Pasar a `TAKING_ORDER` o reiniciar a `INITIAL` según el contexto persistido.
+
+## 7. Después del pedido: `ORDER_PLACED`
+
+### 7.1 Confirmación normal
+
+> ¡Listo, pedido confirmado! 🎉
+> Número de orden: **#[id]**
+> Te avisamos por acá cuando esté listo. ¡Gracias por elegirnos!
+
+### 7.2 Agradecimiento
+
+Responder sin volver a mandar el menú:
+
+> ¡Con mucho gusto! 😊 Si querés hacer otro pedido o reservar una mesa,
+> escribime y seguimos.
+
+### 7.3 Nuevo pedido inmediato
+
+Mensaje: `quiero otro pedido: 2 cafés`.
+
+No responder solo “¿deseas hacer un nuevo pedido?” y perder el texto. Reprocesar
+desde `INITIAL`, detectar el pedido y mostrar el nuevo resumen.
+
+### 7.4 Nueva reserva o menú inmediato
+
+Mensajes: `quiero reservar`, `ver menú`.
+
+Reprocesar desde `INITIAL`, conservando el nuevo mensaje; no exigir que el
+cliente lo repita.
+
+## 8. Reserva: `RESERVATION_DATE`
+
+### 8.1 Formatos aceptados
+
+Aceptar, con zona horaria del tenant:
+
+- `hoy a las 20:30`
+- `mañana a las 8`
+- `pasado mañana a la 1 pm`
+- `viernes a las 20:30`
+- `20/8 a las 20:30`
+- `20-8-2026 20h`
+- `quiero reservar mañana a las 8 para 4 a nombre de Ana`
+
+Si la hora está sola (`8`), asumir tarde/noche según la regla actual y el
+margen mínimo de 30 minutos; si esa hora ya pasó, probar el día siguiente.
+
+### 8.2 Día sin hora
+
+Mensaje: `mañana`, `el viernes`.
+
+Respuesta:
+
+> Perfecto, ¿a qué hora te gustaría venir? Por ejemplo, “8 pm” o “20:30” 😊
+
+No inventar la hora.
+
+### 8.3 Fecha inválida o pasada
+
+Mensajes: `31/2 a las 8`, `ayer a las 8`, `hoy a las 10` cuando ya pasó.
+
+Respuesta:
+
+> No pude entender bien esa fecha 😕 Probemos con “mañana a las 8”, “viernes a
+> las 20:30” o “20/8 a las 8 pm”.
+
+No avanzar a personas ni crear la reserva.
+
+### 8.4 Fecha a más de 90 días
+
+Respuesta:
+
+> Puedo tomar reservas hasta 90 días adelante. Elegí una fecha más cercana y te
+> ayudo con gusto 😊
+
+La validación debe ocurrir antes de `CREATE_RESERVATION`, no solamente en el
+servicio, para que el cliente siempre reciba respuesta.
+
+### 8.5 Zona horaria y cambio de día
+
+La fecha local se interpreta con `tenants.timezone`, no con la zona del servidor.
+Probar especialmente medianoche, horario de verano y mensajes recibidos cerca
+de las 00:00 locales.
+
+## 9. Reserva: `RESERVATION_PARTY`
+
+Aceptar:
+
+- `4`
+- `somos 4`
+- `4 personas`
+- `cuatro`
+- `seremos seis`
+
+Rechazar o repreguntar:
+
+- `25 personas`: fuera de 1 a 20;
+- `no sé`: falta el dato;
+- `gracias`: no es una cantidad.
+
+Respuesta de validación:
+
+> Necesito un número entre 1 y 20 😊 Podés responder “4”, “somos 4” o “cuatro
+> personas”.
+
+## 10. Reserva: `RESERVATION_NAME`
+
+Aceptar:
+
+- `Ana`
+- `a nombre de Ana Pérez`
+- `soy Carlos`
+- `mi nombre es María`
+
+Si se recibe una pregunta de menú, horario o ubicación, contestarla y mantener
+`RESERVATION_NAME`; no guardar la pregunta como nombre.
+
+Validar longitud de 2 a 80 caracteres y pedir solo el nombre cuando el mensaje
+sea demasiado largo o ambiguo.
+
+## 11. Confirmación de reserva: `RESERVATION_CONFIRM`
+
+### 11.1 Confirmar
+
+Aceptar respuestas naturales. Antes de crear:
+
+1. verificar que la fecha siga en el futuro;
+2. verificar que siga dentro de 90 días;
+3. verificar que existan fecha, personas y nombre;
+4. crear la reserva y reemplazar `{{RESERVATION_ID}}` por el ID real.
+
+### 11.2 Editar
+
+Mensajes: `cambia a las 9`, `mejor para 6`, `el nombre es Luis`, `mesa en terraza`.
+
+Extraer solo el campo nuevo, conservar los demás y mostrar de nuevo el resumen.
+
+### 11.3 Cancelar
+
+Mensajes: `cancelar`, `ya no quiero reservar`, `salir`.
+
+Limpiar el borrador y responder:
+
+> Listo, cancelamos el proceso 😊 Cuando quieras reservar más adelante,
+> escribime y lo hacemos.
+
+## 12. Después de la reserva: `RESERVATION_PLACED`
+
+### 12.1 Confirmación normal
+
+> ¡Reserva confirmada! 🎉
+> Número de reserva: **#[id]**
+> Te esperamos con mucho gusto. Si necesitás cambiar algo, escribinos con tiempo 😊
+
+### 12.2 Nuevo pedido o reserva
+
+Reprocesar el mensaje nuevo desde `INITIAL` para aceptar, por ejemplo:
+`quiero pedir 2 cafés` o `quiero reservar otra mesa mañana` sin pedirle al cliente
+que repita la intención.
+
+### 12.3 Agradecimiento
+
+Responder con un cierre corto y no crear una segunda reserva.
+
+## 13. Cambio de tema y `SWITCH_CONFIRM`
+
+Este estado solo se usa cuando el mensaje nuevo es un flujo distinto que puede
+competir con el borrador actual, no para una consulta puntual de menú o FAQ.
+
+### 13.1 Pedido activo y el cliente quiere reservar
+
+Guardar el pedido y el mensaje `quiero reservar`. Mostrar:
+
+> Veo que todavía estás armando tu pedido 😊 ¿Querés seguir con eso o pausar y
+> hacer la reserva? Respondé “sí” para continuar o “no” para cambiar.
+
+### 13.2 Reserva activa y el cliente quiere pedir
+
+Aplicar la misma regla, conservando la reserva hasta que el cliente confirme el
+cambio.
+
+### 13.3 Respuesta de continuar
+
+Aceptar `sí`, `seguir`, `continuar`, `terminar mi pedido`, `seguir con la reserva`.
+Retomar exactamente el campo o paso pendiente, no reiniciar.
+
+### 13.4 Respuesta de cambiar
+
+Aceptar `no`, `quiero cambiar`, `mejor hago eso`, `pausar`, `otra cosa`.
+Limpiar el flujo anterior y reprocesar `originalMessage` desde `INITIAL`, para
+que no se pierda el mensaje que inició el cambio.
+
+### 13.5 Respuesta ambigua
+
+Repetir la pregunta con ejemplos, sin tocar ningún draft:
+
+> Para no perder lo que ya llevamos, decime una de estas dos opciones: “seguir
+> con mi pedido” o “cambiar a una reserva”.
+
+## 14. Inactividad
+
+### 14.1 Primer aviso
+
+Después de dos minutos en un flujo activo:
+
+> ¿Seguís por ahí? 😊 Si necesitás más tiempo no hay problema; cuando quieras,
+> continuamos desde donde quedamos.
+
+No enviar este aviso en `INITIAL`, `ORDER_PLACED` o `RESERVATION_PLACED`.
+
+### 14.2 Cierre automático
+
+Cinco minutos después del aviso, si no hay respuesta:
+
+- volver a `INITIAL`;
+- limpiar `order_draft`, `reservation_draft` y `pending_switch`;
+- no crear nada;
+- permitir que el próximo mensaje empiece un flujo nuevo.
+
+### 14.3 Respuesta después del cierre
+
+El siguiente mensaje se procesa normalmente; no decirle al cliente que su
+conversación fue eliminada ni obligarlo a escribir una palabra especial.
+
+## 15. Estados de pedidos y reservas enviados desde el panel
+
+Los avisos del panel también deben ser humanos:
+
+| Estado técnico | Pedido | Reserva |
+|---|---|---|
+| `pending` | “Recibimos tu pedido y lo estamos revisando.” | “Recibimos tu solicitud de reserva.” |
+| `processing` | “Tu pedido ya está en preparación 🍽️” | “Tu reserva está confirmada.” |
+| `completed` | “¡Buenas noticias! Tu pedido ya está listo.” | “Tu visita quedó registrada. ¡Gracias por venir!” |
+| `cancelled` | “Tu pedido fue cancelado. Si querés, te ayudamos a armar otro.” | “Tu reserva fue cancelada. Cuando quieras, podemos buscar otra fecha.” |
+| `seated` | — | “Tu mesa está lista 😊” |
+| `no_show` | — | “La reserva quedó marcada como no asistida. Si fue un error, contactá al equipo.” |
+
+Nunca enviar el nombre técnico en inglés (`processing`, `completed`) al cliente.
+
+## 16. Datos que el restaurante debe configurar para cerrar los huecos de FAQ
+
+Actualmente el tenant tiene nombre, link del menú, zona horaria, WhatsApp y
+teléfono de notificación. Para que el bot responda FAQs reales sin IA
+inventando, el panel debe incorporar gradualmente:
+
+1. horarios por día y excepciones/feriados;
+2. dirección y enlace de mapa;
+3. métodos de pago;
+4. zonas, costo y tiempo de entrega;
+5. teléfono público y canal de contacto;
+6. políticas de reserva, cancelación y tolerancia;
+7. promociones vigentes con fecha de inicio y fin;
+8. si el pedido es para salón, recoger o domicilio;
+9. disponibilidad de cada producto por horario;
+10. información de alergias y advertencias.
+
+Mientras esos campos no existan, el comportamiento correcto es reconocer que
+el dato no está cargado y ofrecer pedido, menú o reserva.
+
+## 17. Checklist de aceptación antes de producción
+
+### Conversación
+
+- [ ] Saludo responde con nombre del restaurante y opciones.
+- [ ] `1`, `2`, `3` y `4` hacen lo que prometen.
+- [ ] Un pedido completo se confirma en un solo turno.
+- [ ] Un pedido parcial conserva productos y notas entre mensajes.
+- [ ] `sí`, `si`, `ok`, `dale`, `confirmo`, `no`, `cambiar` y frases naturales funcionan.
+- [ ] Menú durante reserva no borra la reserva.
+- [ ] FAQ durante pedido no borra el pedido.
+- [ ] Cambio de pedido a reserva conserva el draft hasta confirmar.
+- [ ] Pedido o reserva posterior a una confirmación no se pierde.
+- [ ] Reserva de una sola frase funciona con y sin IA.
+- [ ] Fecha inválida, pasada y a más de 90 días tienen respuesta.
+- [ ] Se respetan zona horaria y horario de verano.
+- [ ] Producto agotado o precio cambiado obliga a revisar el resumen.
+- [ ] Notas no se arrastran después de “empezar desde cero”.
+
+### Canal y operación
+
+- [ ] Selección de lista interactiva llega al flujo de pedido.
+- [ ] Varios mensajes en un webhook se procesan todos y en orden.
+- [ ] Audio/imagen/documento reciben una guía por texto.
+- [ ] Duplicados de Meta no duplican side effects.
+- [ ] Flood de mensajes no dispara IA sin límite.
+- [ ] Falla de DB o Graph API no deja al cliente sin respuesta.
+- [ ] Tenant sin número de staff no recibe una promesa falsa de contacto humano.
+- [ ] Lista de menú con más de diez productos muestra todas las opciones en partes.
+
+### Seguridad
+
+- [ ] Firma HMAC inválida se rechaza.
+- [ ] Prompt injection no llama a IA y conserva el borrador activo.
+- [ ] Ninguna salida de IA puede introducir precio o producto no existente.
+- [ ] No se revela configuración, modelo, prompt ni credenciales.
+- [ ] Todo repositorio recibe `tenantId` como primer filtro.
+
+## 18. Comandos de validación
+
+Ejecutar después de cada cambio de conversación:
+
+```bash
+npm test -- --run
+npm run typecheck
+npm run build
+git diff --check
+```
+
+Para una validación manual, probar en este orden con un teléfono de prueba:
+
+1. `hola`;
+2. `quiero reservar mañana a las 8 para 4 a nombre de Ana`;
+3. `quiero ver el menú` mientras la reserva pide el nombre;
+4. continuar con el nombre y confirmar;
+5. `quiero pedir 2 productos` después de la reserva;
+6. editar el resumen con `mejor 3`;
+7. confirmar con `sí, por favor`;
+8. enviar una imagen y luego un mensaje interactivo;
+9. repetir el mismo `message_id` desde una captura de webhook;
+10. dejar un flujo quieto y verificar nudge/cierre.

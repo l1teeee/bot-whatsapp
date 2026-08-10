@@ -10,6 +10,12 @@ import { findConversationByPhoneNumber, upsertConversation } from './conversatio
 import { ORDER_ID_PLACEHOLDER, RESERVATION_ID_PLACEHOLDER, processMessage } from './state-machine';
 import { ConversationState, type Conversation, type ConversationContext, type SideEffect } from './conversations.types';
 
+// Meta puede entregar varios mensajes seguidos antes de que termine el turno
+// anterior. Una cola por tenant+telefono evita que dos lecturas concurrentes
+// pisen el mismo draft en este proceso (la restriccion unica de la base cubre
+// la escritura, pero no el orden de los estados).
+const conversationQueues = new Map<string, Promise<void>>();
+
 function buildFallbackConversation(tenantId: number, phoneNumber: string): Conversation {
   return {
     id: 0,
@@ -26,9 +32,15 @@ function buildFallbackConversation(tenantId: number, phoneNumber: string): Conve
   };
 }
 
-async function runSideEffects(tenant: Tenant, sideEffects: SideEffect[]): Promise<{ orderId: number | null; reservationId: number | null }> {
+type MenuSideEffect = Extract<SideEffect, { type: 'SEND_MENU' }>;
+
+async function runSideEffects(
+  tenant: Tenant,
+  sideEffects: SideEffect[],
+): Promise<{ orderId: number | null; reservationId: number | null; menuEffects: MenuSideEffect[] }> {
   let createdOrderId: number | null = null;
   let createdReservationId: number | null = null;
+  const menuEffects: MenuSideEffect[] = [];
 
   for (const sideEffect of sideEffects) {
     switch (sideEffect.type) {
@@ -47,13 +59,9 @@ async function runSideEffects(tenant: Tenant, sideEffects: SideEffect[]): Promis
         break;
       }
       case 'SEND_MENU': {
-        if (tenant.whatsapp_phone_number_id && tenant.whatsapp_access_token) {
-          await sendListMessage(
-            { phoneNumberId: tenant.whatsapp_phone_number_id, accessToken: tenant.whatsapp_access_token },
-            sideEffect.phoneNumber,
-            sideEffect.items
-          );
-        }
+        // Se envia despues del texto principal para que "te muestro el menu"
+        // llegue antes que la lista interactiva, no al reves.
+        menuEffects.push(sideEffect);
         break;
       }
       case 'CREATE_ORDER': {
@@ -96,25 +104,79 @@ async function runSideEffects(tenant: Tenant, sideEffects: SideEffect[]): Promis
     }
   }
 
-  return { orderId: createdOrderId, reservationId: createdReservationId };
+  return { orderId: createdOrderId, reservationId: createdReservationId, menuEffects };
 }
 
-export async function processIncomingMessage(
+async function sendMenuEffects(tenant: Tenant, menuEffects: MenuSideEffect[]): Promise<void> {
+  if (!tenant.whatsapp_phone_number_id || !tenant.whatsapp_access_token) return;
+
+  for (const sideEffect of menuEffects) {
+    await sendListMessage(
+      { phoneNumberId: tenant.whatsapp_phone_number_id, accessToken: tenant.whatsapp_access_token },
+      sideEffect.phoneNumber,
+      sideEffect.items,
+    );
+  }
+}
+
+function resolveInteractiveContent(
+  messageType: string,
+  messageContent: string,
+  interactiveListItemId: string | null | undefined,
+  menuItems: Awaited<ReturnType<typeof getAvailableMenuItems>>,
+): string {
+  if (messageType !== 'interactive' || !interactiveListItemId) return messageContent;
+
+  // Las filas de WhatsApp tienen un limite de longitud para el titulo. El id
+  // es la fuente de verdad y permite recuperar el nombre completo aunque el
+  // titulo mostrado al cliente haya quedado truncado.
+  const selectedItem = menuItems.find((item) => item.id.toString() === interactiveListItemId);
+  return selectedItem ? `1 ${selectedItem.name}` : messageContent;
+}
+
+async function processIncomingMessageNow(
   tenant: Tenant,
   phoneNumber: string,
   messageType: string,
   messageContent: string,
+  interactiveListItemId?: string | null,
 ): Promise<void> {
-  if (messageType !== 'text' || !messageContent.trim()) {
+  const normalizedPhoneNumber = normalizePhoneNumber(phoneNumber);
+  const hasSupportedContent =
+    (messageType === 'text' || messageType === 'interactive')
+    && (messageContent.trim().length > 0 || Boolean(interactiveListItemId));
+
+  if (!hasSupportedContent) {
+    if (tenant.whatsapp_phone_number_id && tenant.whatsapp_access_token) {
+      await sendTextMessage(
+        { phoneNumberId: tenant.whatsapp_phone_number_id, accessToken: tenant.whatsapp_access_token },
+        normalizedPhoneNumber,
+        'Puedo ayudarte por este chat 😊 Escribime tu pedido, preguntame por el menú o decime si querés reservar una mesa.'
+      );
+    }
     return;
   }
 
-  const normalizedPhoneNumber = normalizePhoneNumber(phoneNumber);
   const now = new Date();
+  let menuItems: Awaited<ReturnType<typeof getAvailableMenuItems>>;
+  let conversation: Conversation;
+  try {
+    menuItems = await getAvailableMenuItems(tenant.id);
+    const existingConversation = await findConversationByPhoneNumber(tenant.id, normalizedPhoneNumber);
+    conversation = existingConversation ?? buildFallbackConversation(tenant.id, normalizedPhoneNumber);
+  } catch (error) {
+    console.error('Incoming WhatsApp preflight failed:', error instanceof Error ? error.message : error);
+    if (tenant.whatsapp_phone_number_id && tenant.whatsapp_access_token) {
+      await sendTextMessage(
+        { phoneNumberId: tenant.whatsapp_phone_number_id, accessToken: tenant.whatsapp_access_token },
+        normalizedPhoneNumber,
+        'Ahora mismo estoy teniendo un problema para consultar la información del restaurante 😕 Probá de nuevo en un momento y con gusto te atiendo.'
+      );
+    }
+    return;
+  }
 
-  const menuItems = await getAvailableMenuItems(tenant.id);
-  const existingConversation = await findConversationByPhoneNumber(tenant.id, normalizedPhoneNumber);
-  const conversation = existingConversation ?? buildFallbackConversation(tenant.id, normalizedPhoneNumber);
+  const effectiveMessageContent = resolveInteractiveContent(messageType, messageContent, interactiveListItemId, menuItems);
 
   // Resuelto contra el menu fresco de este turno, no re-parseado de texto
   // crudo: un item que cambio de precio o disponibilidad desde el ultimo
@@ -133,37 +195,81 @@ export async function processIncomingMessage(
     restaurantName: tenant.name,
     menuLink: tenant.menu_link,
     tenantTimeZone: tenant.timezone,
+    staffNotificationAvailable: Boolean(tenant.notification_phone_number && tenant.whatsapp_phone_number_id && tenant.whatsapp_access_token),
     now,
   };
 
-  const result = await processMessage(conversation.state, messageContent, context);
+  try {
+    const result = await processMessage(conversation.state, effectiveMessageContent, context);
 
-  // users.phone_number es referenciada por FK desde conversations y orders:
-  // el UPSERT_USER debe ejecutarse antes de escribir la conversation o la orden.
-  const { orderId: createdOrderId, reservationId: createdReservationId } = await runSideEffects(tenant, result.sideEffects);
+    // users.phone_number es referenciada por FK desde conversations y orders:
+    // el UPSERT_USER debe ejecutarse antes de escribir la conversation o la orden.
+    const {
+      orderId: createdOrderId,
+      reservationId: createdReservationId,
+      menuEffects,
+    } = await runSideEffects(tenant, result.sideEffects);
 
-  await upsertConversation(tenant.id, {
-    phone_number: normalizedPhoneNumber,
-    state: result.newState,
-    last_message: messageContent,
-    reservation_draft: result.reservationDraft,
-    order_draft: result.orderDraft,
-    pending_switch: result.pendingSwitch,
-  });
+    await upsertConversation(tenant.id, {
+      phone_number: normalizedPhoneNumber,
+      state: result.newState,
+      last_message: effectiveMessageContent,
+      reservation_draft: result.reservationDraft,
+      order_draft: result.orderDraft,
+      pending_switch: result.pendingSwitch,
+    });
 
-  let responseMessage = result.responseMessage;
-  if (createdOrderId) {
-    responseMessage = responseMessage.replace(ORDER_ID_PLACEHOLDER, `#${createdOrderId}`);
+    let responseMessage = result.responseMessage;
+    if (createdOrderId) {
+      responseMessage = responseMessage.replace(ORDER_ID_PLACEHOLDER, `#${createdOrderId}`);
+    }
+    if (createdReservationId) {
+      responseMessage = responseMessage.replace(RESERVATION_ID_PLACEHOLDER, `#${createdReservationId}`);
+    }
+
+    if (tenant.whatsapp_phone_number_id && tenant.whatsapp_access_token) {
+      await sendTextMessage(
+        { phoneNumberId: tenant.whatsapp_phone_number_id, accessToken: tenant.whatsapp_access_token },
+        normalizedPhoneNumber,
+        responseMessage
+      );
+    }
+
+    await sendMenuEffects(tenant, menuEffects);
+  } catch (error) {
+    // Un fallo de base, Meta o una validacion de ultima milla no debe dejar al
+    // cliente hablando solo. El mensaje evita prometer que se creo algo y le
+    // pide una accion segura para reintentar sin inventar un numero.
+    console.error('Incoming WhatsApp message processing failed:', error instanceof Error ? error.message : error);
+    if (tenant.whatsapp_phone_number_id && tenant.whatsapp_access_token) {
+      await sendTextMessage(
+        { phoneNumberId: tenant.whatsapp_phone_number_id, accessToken: tenant.whatsapp_access_token },
+        normalizedPhoneNumber,
+        'Uy, tuve un problema al procesar ese mensaje 😕 No quiero confirmar algo a medias. Escribime de nuevo en un momento y lo revisamos juntos.'
+      );
+    }
   }
-  if (createdReservationId) {
-    responseMessage = responseMessage.replace(RESERVATION_ID_PLACEHOLDER, `#${createdReservationId}`);
-  }
+}
 
-  if (tenant.whatsapp_phone_number_id && tenant.whatsapp_access_token) {
-    await sendTextMessage(
-      { phoneNumberId: tenant.whatsapp_phone_number_id, accessToken: tenant.whatsapp_access_token },
-      normalizedPhoneNumber,
-      responseMessage
-    );
-  }
+export function processIncomingMessage(
+  tenant: Tenant,
+  phoneNumber: string,
+  messageType: string,
+  messageContent: string,
+  interactiveListItemId?: string | null,
+): Promise<void> {
+  const key = `${tenant.id}:${normalizePhoneNumber(phoneNumber)}`;
+  const previous = conversationQueues.get(key) ?? Promise.resolve();
+  const next = previous
+    .catch(() => undefined)
+    .then(() => processIncomingMessageNow(tenant, phoneNumber, messageType, messageContent, interactiveListItemId));
+
+  conversationQueues.set(key, next);
+  void next.finally(() => {
+    if (conversationQueues.get(key) === next) {
+      conversationQueues.delete(key);
+    }
+  }).catch(() => undefined);
+
+  return next;
 }

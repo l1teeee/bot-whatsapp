@@ -99,6 +99,9 @@ export interface ConversationContext {
   restaurantName: string;
   menuLink: string | null;
   tenantTimeZone: string;
+  // Se usa para no prometer que se avisó al equipo cuando el tenant todavía
+  // no configuró un número de notificaciones.
+  staffNotificationAvailable?: boolean;
   now: Date;
 }
 

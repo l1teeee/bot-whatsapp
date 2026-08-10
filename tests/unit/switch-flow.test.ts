@@ -52,18 +52,15 @@ function contextWith(overrides: Partial<ConversationContext> = {}): Conversation
 }
 
 describe('Switch de flujo a mitad de reserva o pedido', () => {
-  it('pausa con SWITCH_CONFIRM si a mitad de RESERVATION_DATE el mensaje pide el menu', async () => {
+  it('muestra el menu sin pausar la reserva si el cliente lo pide a mitad de RESERVATION_DATE', async () => {
     const result = await processMessage(
       ConversationState.RESERVATION_DATE,
       'quiero el menu',
       contextWith({ reservationDraft: {} }),
     );
-    expect(result.newState).toBe(ConversationState.SWITCH_CONFIRM);
-    expect(result.pendingSwitch).toEqual({
-      kind: 'reservation',
-      fromState: ConversationState.RESERVATION_DATE,
-      originalMessage: 'quiero el menu',
-    });
+    expect(result.newState).toBe(ConversationState.RESERVATION_DATE);
+    expect(result.pendingSwitch).toBeNull();
+    expect(result.sideEffects.some((effect) => effect.type === 'SEND_MENU')).toBe(true);
     // El draft de reserva se conserva intacto mientras se espera confirmacion.
     expect(result.reservationDraft).toEqual({});
   });

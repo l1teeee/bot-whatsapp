@@ -119,7 +119,7 @@ describe('Saludo mezclado con pedido en el primer mensaje (INITIAL)', () => {
     ]);
     expect(result.responseMessage).toContain('3x Horchata');
     expect(result.responseMessage).toContain('3x Pupusa');
-    expect(result.responseMessage).toContain('Confirmas?');
+    expect(result.responseMessage).toMatch(/confirmas que est[aá] todo bien/i);
   });
 
   it('si la IA no extrae nada de un mensaje "order", cae al mensaje generico con el menu', async () => {

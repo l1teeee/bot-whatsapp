@@ -26,19 +26,15 @@ export async function findUserByPhoneNumber(tenantId: number, phoneNumber: strin
 }
 
 export async function upsertUser(tenantId: number, input: UpsertUserInput): Promise<User> {
-  const updateResult = await pool.query(
-    'UPDATE users SET restaurant_name = $1, updated_at = NOW() WHERE tenant_id = $2 AND phone_number = $3 RETURNING id, tenant_id, phone_number, restaurant_name, created_at, updated_at',
-    [input.restaurant_name, tenantId, input.phone_number]
-  );
-
-  if (updateResult.rowCount !== 0) {
-    return mapRow(updateResult.rows[0] as Record<string, unknown>);
-  }
-
-  const insertResult = await pool.query(
-    'INSERT INTO users (tenant_id, phone_number, restaurant_name, created_at, updated_at) VALUES ($1, $2, $3, NOW(), NOW()) RETURNING id, tenant_id, phone_number, restaurant_name, created_at, updated_at',
+  const result = await pool.query(
+    `INSERT INTO users (tenant_id, phone_number, restaurant_name, created_at, updated_at)
+     VALUES ($1, $2, $3, NOW(), NOW())
+     ON CONFLICT (tenant_id, phone_number) DO UPDATE SET
+       restaurant_name = EXCLUDED.restaurant_name,
+       updated_at = NOW()
+     RETURNING id, tenant_id, phone_number, restaurant_name, created_at, updated_at`,
     [tenantId, input.phone_number, input.restaurant_name]
   );
 
-  return mapRow(insertResult.rows[0] as Record<string, unknown>);
+  return mapRow(result.rows[0] as Record<string, unknown>);
 }

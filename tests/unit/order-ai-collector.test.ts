@@ -169,6 +169,7 @@ describe('Order collector con IA disponible', () => {
     );
 
     expect(result.orderDraft?.items).toEqual([{ menu_item_id: 3, quantity: 1 }]);
+    expect(result.orderDraft?.notes).toBeUndefined();
   });
 
   it('permite editar en la confirmacion sin repetir el flujo completo', async () => {

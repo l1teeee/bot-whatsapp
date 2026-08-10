@@ -80,23 +80,66 @@ function isRealCalendarDate(date: LocalDate): boolean {
   );
 }
 
-function extractTime(text: string): { hour: number; minute: number } | null {
-  const timeRegex = /(\d{1,2})(?:[:\.h](\d{2}))?/;
-  const timeMatch = text.match(timeRegex);
+function normalizeSpanishText(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/Ã±/g, 'n')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ');
+}
 
-  if (!timeMatch) {
-    return null;
+function extractTime(text: string): { hour: number; minute: number } | null {
+  // Busca primero una hora con separador o indicador explicito. Esto evita
+  // confundir la fecha de "20/8 a las 20:30" con la hora y quedarse con
+  // 20:00, un fallo especialmente traicionero porque el texto seguia siendo
+  // valido y la reserva se guardaba en un horario distinto al solicitado.
+  const clockMatch = text.match(/\b(\d{1,2})\s*[:.]\s*(\d{2})(?:\s*(am|pm))?\b/i);
+  const atHourMatch = text.match(/(?:a\s+la?s?\s+|@\s*)(\d{1,2})(?:\s*(am|pm))?\b/i);
+  const hourMarkerMatch = text.match(/\b(\d{1,2})\s*h\b/i);
+  const meridiemMatch = text.match(/\b(\d{1,2})\s*(am|pm)\b/i);
+  const halfHourMatch = text.match(/\b(\d{1,2})\s+y\s+media\b/i);
+  const namedPeriodMatch = text.match(/\b(\d{1,2})\s+de\s+la\s+(manana|tarde|noche)\b/i);
+  const standaloneHourMatch = text.match(/^\s*(\d{1,2})\s*$/);
+
+  let hourText: string | undefined;
+  let minuteText: string | undefined;
+  let period: string | undefined;
+
+  if (clockMatch?.[1] && clockMatch[2] !== undefined) {
+    hourText = clockMatch[1];
+    minuteText = clockMatch[2];
+    period = clockMatch[3];
+  } else if (atHourMatch?.[1]) {
+    hourText = atHourMatch[1];
+    period = atHourMatch[2];
+  } else if (hourMarkerMatch?.[1]) {
+    hourText = hourMarkerMatch[1];
+  } else if (meridiemMatch?.[1]) {
+    hourText = meridiemMatch[1];
+    period = meridiemMatch[2];
+  } else if (halfHourMatch?.[1]) {
+    hourText = halfHourMatch[1];
+    minuteText = '30';
+  } else if (namedPeriodMatch?.[1]) {
+    hourText = namedPeriodMatch[1];
+    period = namedPeriodMatch[2];
+  } else if (standaloneHourMatch?.[1]) {
+    hourText = standaloneHourMatch[1];
   }
 
-  let hour = parseInt(timeMatch[1], 10);
-  const minute = timeMatch[2] ? parseInt(timeMatch[2], 10) : 0;
+  if (!hourText) return null;
+
+  let hour = parseInt(hourText, 10);
+  const minute = minuteText ? parseInt(minuteText, 10) : 0;
 
   if (hour > 23 || minute > 59) {
     return null;
   }
 
-  const isPm = text.match(/(pm|de\s+la\s+noche|de\s+la\s+tarde)/);
-  const isAm = text.match(/(am|de\s+la\s+manana|de\s+la\s+mañana)/);
+  const isPm = period === 'pm' || period === 'tarde' || period === 'noche';
+  const isAm = period === 'am' || period === 'manana';
 
   if (isPm && hour < 12) {
     hour += 12;
@@ -115,7 +158,7 @@ const DAY_NAMES = ['domingo', 'lunes', 'martes', 'miercoles', 'jueves', 'viernes
 const MIN_LEAD_MINUTES = 30;
 
 export function parseReservationDateTime(text: string, now: Date, timeZone: string): Date | null {
-  const normalizedText = text.trim().toLowerCase().replace(/ñ/g, 'n');
+  const normalizedText = normalizeSpanishText(text);
 
   const nowLocal = getLocalDateComponents(now, timeZone);
   const today: LocalDate = { year: nowLocal.year, month: nowLocal.month, day: nowLocal.day };
@@ -123,21 +166,14 @@ export function parseReservationDateTime(text: string, now: Date, timeZone: stri
   let targetDate: LocalDate | null = null;
   let timeStr = normalizedText;
 
-  const relativeMatch = normalizedText.match(/^(pasado\s+manana|manana|hoy)\b/);
-  const weekdayMatch = normalizedText.match(/^(?:el\s+)?(domingo|lunes|martes|miercoles|jueves|viernes|sabado)\b/);
-  const dateMatch = normalizedText.match(/^(\d{1,2})[-/](\d{1,2})(?:[-/](\d{4}))?/);
+  const relativeMatch = normalizedText.match(/\b(pasado\s+manana|manana|hoy)\b/);
+  const weekdayMatch = normalizedText.match(/\b(?:el\s+)?(domingo|lunes|martes|miercoles|jueves|viernes|sabado)\b/);
+  const dateMatch = normalizedText.match(/\b(\d{1,2})[-/](\d{1,2})(?:[-/](\d{4}))?/);
 
   if (relativeMatch) {
     const offset = relativeMatch[1] === 'hoy' ? 0 : relativeMatch[1] === 'manana' ? 1 : 2;
     targetDate = addDays(today, offset);
-    timeStr = normalizedText.slice(relativeMatch[0].length).trim();
-  } else if (weekdayMatch) {
-    // Un dia de la semana siempre apunta a la proxima ocurrencia futura: pedir
-    // "el viernes" un viernes significa el de la semana que viene.
-    let daysToAdd = (DAY_NAMES.indexOf(weekdayMatch[1]) - weekdayOf(today) + 7) % 7;
-    if (daysToAdd === 0) daysToAdd = 7;
-    targetDate = addDays(today, daysToAdd);
-    timeStr = normalizedText.slice(weekdayMatch[0].length).trim();
+    timeStr = normalizedText.slice((relativeMatch.index ?? 0) + relativeMatch[0].length).trim();
   } else if (dateMatch) {
     const day = parseInt(dateMatch[1], 10);
     const month = parseInt(dateMatch[2], 10);
@@ -150,19 +186,26 @@ export function parseReservationDateTime(text: string, now: Date, timeZone: stri
     }
 
     // Sin año explicito, una fecha de calendario ya pasada se entiende del año
-    // siguiente. La comparacion es entre fechas, no entre instantes: "08/08"
-    // escrito el mismo 8 de agosto es hoy, no dentro de doce meses.
-    const asNumber = (d: LocalDate) => d.year * 10000 + d.month * 100 + d.day;
+    // siguiente. La comparacion es entre fechas, no entre instantes: el mismo
+    // 8 de agosto sigue siendo hoy, no dentro de doce meses.
+    const asNumber = (date: LocalDate) => date.year * 10000 + date.month * 100 + date.day;
     if (!hasExplicitYear && asNumber(candidate) < asNumber(today)) {
       candidate = { year: year + 1, month, day };
     }
 
     targetDate = candidate;
-    timeStr = normalizedText.slice(dateMatch[0].length).trim();
+    timeStr = normalizedText.slice((dateMatch.index ?? 0) + dateMatch[0].length).trim();
+  } else if (weekdayMatch) {
+    // Un dia de la semana siempre apunta a la proxima ocurrencia futura: pedir
+    // "el viernes" un viernes significa el de la semana que viene.
+    let daysToAdd = (DAY_NAMES.indexOf(weekdayMatch[1]) - weekdayOf(today) + 7) % 7;
+    if (daysToAdd === 0) daysToAdd = 7;
+    targetDate = addDays(today, daysToAdd);
+    timeStr = normalizedText.slice((weekdayMatch.index ?? 0) + weekdayMatch[0].length).trim();
   }
 
   // Sin hora no se reserva nada: es preferible repreguntar a inventar un horario.
-  const time = extractTime(timeStr);
+  const time = extractTime(normalizedText) ?? extractTime(timeStr);
   if (!time) {
     return null;
   }

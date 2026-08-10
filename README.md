@@ -151,15 +151,18 @@ Guarda el checksum de cada migracion aplicada. Editar un archivo ya aplicado hac
 
 Funcion pura `processMessage(currentState, message, context) -> Promise<{ newState, responseMessage, sideEffects, pendingOrder, reservationDraft, orderDraft }>` en `src/modules/conversations/state-machine.ts`. Es `async`: los estados de pedido y reserva pueden llamar a OpenAI antes de decidir el siguiente paso.
 
+El plan operativo exhaustivo de escenarios, respuestas y controles esta en [`docs/whatsapp-conversation-scenarios.md`](docs/whatsapp-conversation-scenarios.md). Incluye cambios de tema, consultas de menu/FAQ durante un flujo, mensajes interactivos, errores operativos, inactividad y checklist manual.
+
 | Estado | Al procesar un mensaje en este estado |
 |---|---|
-| 0 INITIAL | Filtra blacklist anti-injection; detecta reserva por regex; intenta parsear un pedido directo del primer mensaje (gratis); si no, enruta por IA (order/reservation/faq/smalltalk/off_topic/unclear) o cae a pedido si la IA no responde |
+| 0 INITIAL | Filtra blacklist anti-injection; resuelve menu/FAQ, detecta reserva por regex; intenta parsear un pedido o una reserva completa del primer mensaje (gratis); si no, enruta por IA (order/reservation/faq/smalltalk/off_topic/unclear) o cae a pedido si la IA no responde |
 | 1 MENU_SENT | Valor viejo del enum, ya no se transiciona aca desde INITIAL. Solo existe para que una conversacion que haya quedado en este estado antes de un deploy se recupere con gracia (se trata igual que TAKING_ORDER) |
-| 2 TAKING_ORDER | IA extrae items del texto libre contra el menu real; sin IA, cae al parser por regex de siempre |
-| 3 CONFIRMING | "si"/"no" deterministicos (gratis); cualquier otro texto se interpreta como edicion libre ("quita la coca", "mejor 3") via IA antes de repetir la pregunta; antes de crear la orden se re-valida contra el menu vigente (si algo cambio, se re-muestra el resumen en vez de confirmar a ciegas) |
-| 4 ORDER_PLACED | Cualquier mensaje nuevo reinicia el flujo, pasa a 0 |
-| 5-8 RESERVATION_DATE / PARTY / NAME / CONFIRM | Mismo patron que pedidos: IA extrae todos los campos que pueda de un solo mensaje (fecha, personas, nombre, pedidos especiales), pregunta solo lo que falte, permite corregir en la confirmacion; sin IA cae al parser de un campo a la vez |
-| 9 RESERVATION_PLACED | Cualquier mensaje nuevo reinicia el flujo, pasa a 0 |
+| 2 TAKING_ORDER | IA extrae items del texto libre contra el menu real; sin IA, cae al parser por regex; menu, FAQ y smalltalk se responden sin borrar el pedido en curso |
+| 3 CONFIRMING | Confirmaciones humanas ("si", "dale", "perfecto", etc.) deterministicos (gratis); edicion libre via IA; menu/FAQ conserva el resumen; antes de crear la orden se re-valida contra el menu vigente |
+| 4 ORDER_PLACED | Un agradecimiento cierra el turno; cualquier pedido, reserva o menu nuevo se reprocesa desde 0 para no perder el mensaje |
+| 5-8 RESERVATION_DATE / PARTY / NAME / CONFIRM | IA extrae todos los campos que pueda de un solo mensaje (fecha, personas, nombre, pedidos especiales), pregunta solo lo que falte, permite menu/FAQ sin borrar el borrador y valida fecha futura dentro de 90 dias; sin IA cae al parser determinista |
+| 9 RESERVATION_PLACED | Un agradecimiento cierra el turno; cualquier pedido, reserva o menu nuevo se reprocesa desde 0 |
+| 10 SWITCH_CONFIRM | Conserva el flujo actual cuando el cliente pide un flujo distinto; "seguir" retoma el campo pendiente y "cambiar" reprocesa el mensaje original |
 
 El pedido y la reserva en curso se persisten como JSONB en `conversations.order_draft`/`conversations.reservation_draft` (no se re-parsea texto crudo). Ninguno de los dos cachea precio/nombre: se resuelven contra `menuItems` fresco de ese turno en `resolveOrderDraft` (`order-parser.ts`), asi un cambio de precio o disponibilidad a mitad de conversacion se detecta en vez de arrastrarse en silencio.
 

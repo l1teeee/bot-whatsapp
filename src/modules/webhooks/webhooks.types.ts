@@ -59,4 +59,5 @@ export interface ExtractedIncomingMessage {
   messageId: string;
   messageType: string;
   messageContent: string;
+  interactiveListItemId: string | null;
 }

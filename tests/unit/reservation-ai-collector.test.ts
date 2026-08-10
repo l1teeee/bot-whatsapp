@@ -206,7 +206,7 @@ describe('Cambio de tema a mitad de reserva, con IA configurada y funcionando', 
   // en null. El chequeo de "otra intencion" (detectOtherIntent) viejo vivia
   // dentro de "if (extraction === null)", asi que jamas se alcanzaba y el
   // bot repetia la pregunta de fecha sin parar.
-  it('"quiero ver el menu" a mitad de RESERVATION_DATE pausa con SWITCH_CONFIRM, sin usar la extraccion de la IA', async () => {
+  it('"quiero ver el menu" a mitad de RESERVATION_DATE muestra el menu y conserva la reserva, sin usar la extraccion de la IA', async () => {
     mockedExtract.mockResolvedValueOnce({
       reserved_at: null,
       party_size: null,
@@ -220,8 +220,10 @@ describe('Cambio de tema a mitad de reserva, con IA configurada y funcionando', 
       contextWith({ reservationDraft: {}, menuItems: menuItemsWithLink, menuLink: 'https://menu.example.com' }),
     );
 
-    expect(result.newState).toBe(ConversationState.SWITCH_CONFIRM);
-    expect(result.pendingSwitch?.kind).toBe('reservation');
+    expect(result.newState).toBe(ConversationState.RESERVATION_DATE);
+    expect(result.pendingSwitch).toBeNull();
+    expect(result.reservationDraft).toEqual({});
+    expect(result.sideEffects.some((effect) => effect.type === 'SEND_MENU')).toBe(true);
     // No deberia haber llegado a llamar la IA: se detecta antes.
     expect(mockedExtract).not.toHaveBeenCalled();
   });

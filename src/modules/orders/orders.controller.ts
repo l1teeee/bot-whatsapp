@@ -6,6 +6,18 @@ import { actorOf } from '../../plugins/auth.plugin';
 import { sendTextMessage } from '../whatsapp/whatsapp.client';
 import { findTenantById } from '../tenants/tenants.repository';
 import { listOrders, getOrderWithLogs, updateOrderStatus, setOrderPosition, removeOrder } from './orders.service';
+import type { OrderStatus } from './orders.types';
+
+const ORDER_STATUS_MESSAGES: Record<OrderStatus, string> = {
+  pending: 'recibimos tu pedido y el equipo lo está revisando. 😊',
+  processing: '¡ya está en preparación! 🍽️',
+  completed: '¡buenas noticias! Tu pedido ya está listo. 🎉',
+  cancelled: 'tu pedido fue cancelado. Si fue un error, escribinos y lo revisamos juntos.',
+};
+
+function buildOrderStatusMessage(orderId: number, status: OrderStatus): string {
+  return `¡Actualización de tu pedido #${orderId}! ${ORDER_STATUS_MESSAGES[status]}`;
+}
 
 const listQuerySchema = z.object({
   status: z.enum(['pending', 'processing', 'completed', 'cancelled']).optional(),
@@ -95,7 +107,7 @@ export async function patchStatus(request: FastifyRequest, reply: FastifyReply):
         accessToken: tenant.whatsapp_access_token,
       },
       order.phone_number,
-      `Tu pedido #${order.id} ahora esta: ${order.status}`
+      buildOrderStatusMessage(order.id, order.status)
     ).catch((err) => request.log.error(err));
   }
 

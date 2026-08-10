@@ -131,6 +131,11 @@ describe('parseReservationDateTime', () => {
       const result = parseReservationDateTime('20/8 20h', now, timeZone);
       expect(result).not.toBeNull();
     });
+
+    it('does not confuse the day number with the requested clock time', () => {
+      const result = parseReservationDateTime('20/8 a las 20:30', now, timeZone);
+      expect(result?.toISOString()).toBe('2025-08-20T20:30:00.000Z');
+    });
   });
 
   describe('hour only formats', () => {

@@ -6,6 +6,20 @@ import { actorOf } from '../../plugins/auth.plugin';
 import { sendTextMessage } from '../whatsapp/whatsapp.client';
 import { findTenantById } from '../tenants/tenants.repository';
 import { listReservations, getReservationWithLogs, createReservation, updateReservation, updateReservationStatus, removeReservation } from './reservations.service';
+import type { ReservationStatus } from './reservations.types';
+
+const RESERVATION_STATUS_MESSAGES: Record<ReservationStatus, string> = {
+  pending: 'recibimos tu solicitud y el equipo la está revisando. 😊',
+  confirmed: '¡tu reserva quedó confirmada! Te esperamos con mucho gusto. 🎉',
+  seated: '¡ya registramos tu llegada! Disfrutá mucho tu visita. 🍽️',
+  completed: '¡gracias por visitarnos! Esperamos verte nuevamente pronto. 😊',
+  cancelled: 'tu reserva fue cancelada. Si fue un error, escribinos y lo revisamos juntos.',
+  no_show: 'registramos que la reserva no se utilizó. Si querés, podemos ayudarte a elegir otra fecha.',
+};
+
+function buildReservationStatusMessage(reservationId: number, status: ReservationStatus): string {
+  return `¡Actualización de tu reserva #${reservationId}! ${RESERVATION_STATUS_MESSAGES[status]}`;
+}
 
 const listQuerySchema = z.object({
   status: z.enum(['pending', 'confirmed', 'seated', 'completed', 'cancelled', 'no_show']).optional(),
@@ -147,7 +161,7 @@ export async function patchStatus(request: FastifyRequest, reply: FastifyReply):
         accessToken: tenant.whatsapp_access_token,
       },
       reservation.phone_number,
-      `Tu reserva #${reservation.id} ahora esta: ${reservation.status}`
+      buildReservationStatusMessage(reservation.id, reservation.status)
     ).catch((err) => request.log.error(err));
   }
 

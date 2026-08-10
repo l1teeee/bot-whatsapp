@@ -80,7 +80,7 @@ describe('Reservation State Machine: casos que no cubrian los tests originales',
 
     expect(result.newState).toBe(ConversationState.RESERVATION_DATE);
     expect(result.sideEffects).toHaveLength(0);
-    expect(result.reservationDraft).toBeNull();
+    expect(result.reservationDraft).toEqual({ party_size: 4, customer_name: 'Ana' });
   });
 
   it('crea la reserva cuando el borrador sigue siendo futuro', async () => {
@@ -119,7 +119,7 @@ describe('Reservation State Machine', () => {
       const result = await processMessage(ConversationState.INITIAL, 'quiero reservar una mesa', context);
 
       expect(result.newState).toBe(ConversationState.RESERVATION_DATE);
-      expect(result.responseMessage).toContain('dia');
+      expect(result.responseMessage).toMatch(/d[ií]a/i);
       expect(result.responseMessage).toContain('hora');
       expect(result.reservationDraft).toEqual({});
     });

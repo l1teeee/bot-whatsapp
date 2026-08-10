@@ -9,8 +9,8 @@ import type { MenuItem } from '../menu/menu.types';
 export const ORDER_ID_PLACEHOLDER = '{{ORDER_ID}}';
 export const RESERVATION_ID_PLACEHOLDER = '{{RESERVATION_ID}}';
 
-const CONFIRMATION_REGEX = /^(si|s[ií]|ok|confirmo|dale)$/i;
-const REJECTION_REGEX = /^(no|cancelar|cancela)$/i;
+const CONFIRMATION_REGEX = /^(si|ok|dale|confirmo|confirmar|correcto|exacto|asi es|esta bien|adelante|de una|por supuesto|claro|perfecto|todo bien)(?:[\s,!.]*(por favor|gracias|perfecto|esa es|esa opcion|todo bien))?$/i;
+const REJECTION_REGEX = /^(no|cancelar|cancela|mejor no|quiero cambiar|quiero modificar|modificar|corregir)(?:[\s,!.]*(gracias|por favor|el pedido|la reserva))?$/i;
 // Antes exigia coincidencia EXACTA ("cancelar" o "salir" solos, nada mas). Un
 // cliente real escribe "quiero salir de este flujo" o "ya no quiero
 // reservar" -- \b en vez de ^...$ reconoce esas frases tambien.
@@ -31,11 +31,15 @@ const INJECTION_BLACKLIST_REGEX =
 const HUMAN_HANDOFF_REGEX =
   /hablar con (alguien|una persona|un humano)|atencion humana|necesito (ayuda de|que me ayude) (alguien|una persona)|pasame con (alguien|una persona|un humano)|quiero que me atienda (alguien|una persona)/i;
 
+const MENU_REQUEST_REGEX = /\b(menu|carta|precios|opciones|productos|platillos|que venden|que tienen)\b/i;
+const FAQ_REQUEST_REGEX = /\b(horario|hora|abren|cierran|direccion|ubicacion|donde estan|como llego|pago|tarjeta|efectivo|delivery|domicilio|envio|estacionamiento|parqueo|wifi|telefono|contacto|politica)\b/i;
+const THANKS_REGEX = /\b(gracias|muchas gracias|te agradezco|agradecido|genial|perfecto)\b/i;
+
 // Saludo fijo, no generado por IA: mismo motivo que el resto del primer
 // contacto, cero costo y cero superficie de manipulacion. El nombre viene
 // siempre de tenants.name (context.restaurantName), nunca hardcodeado. Pocos
 // emojis a proposito (2), no un cartel: animado sin saturar el chat.
-const WELCOME_GREETING = (restaurantName: string): string => `Hola! 👋 Bienvenido a ${restaurantName}! 🎉 Que gusto tenerte por aqui.`;
+const WELCOME_GREETING = (restaurantName: string): string => `¡Hola! 👋 Qué gusto leerte. Bienvenido/a a ${restaurantName} 🎉\nEstoy por aquí para ayudarte con lo que se te antoje.`;
 
 // Deteccion barata de saludo puro (sin IA): cubre los saludos tipicos en
 // espanol. No es exhaustiva a proposito -- si no cae aca, se sigue tratando
@@ -56,16 +60,66 @@ function stripGreetingPrefix(message: string): string {
 }
 
 function threeOptionsList(menuLink: string | null): string {
-  const menuOption = menuLink ? `4) Ver el menu 📋: ${menuLink}` : '';
+  const menuOption = menuLink ? `4) Ver el menú 📋: ${menuLink}` : '';
   return [
-    'Puedo ayudarte con:',
+    '¿Qué te gustaría hacer?',
     '1) Hacer un pedido 🍽️',
     '2) Reservar una mesa 📅',
-    '3) Responder preguntas sobre el restaurante ❓',
+    '3) Preguntarme algo del restaurante ❓',
     menuOption,
   ]
     .filter(Boolean)
-    .join('\n');
+    .join('\n') + '\n\nPodés responder con el número o escribirme directamente lo que necesitás.';
+}
+
+function normalizeForMatching(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function menuSideEffects(context: ConversationContext): StateMachineResult['sideEffects'] {
+  return context.menuItems.length > 0
+    ? [{ type: 'SEND_MENU', phoneNumber: context.conversation.phone_number, items: context.menuItems }]
+    : [];
+}
+
+function menuMessage(context: ConversationContext): string {
+  const linkLine = context.menuLink ? `\nTambién podés verlo completo acá: ${context.menuLink}` : '';
+  if (context.menuItems.length === 0) {
+    return `¡Claro! 😊 En este momento no tengo productos disponibles para mostrarte. Si querés, puedo ayudarte con una reserva o avisarle al equipo.${linkLine}`;
+  }
+  return `¡Claro! Con gusto te muestro el menú 🍽️${linkLine}\n\nTe lo dejo en una lista para que sea fácil elegir. Cuando veas algo que te guste, escribime la cantidad y lo armamos juntos.`;
+}
+
+function faqMessage(message: string, context: ConversationContext): string {
+  const normalized = normalizeForMatching(message);
+  if (MENU_REQUEST_REGEX.test(normalized)) {
+    return menuMessage(context);
+  }
+  if (/\b(horario|hora|abren|cierran)\b/.test(normalized)) {
+    return `Me encantaría darte ese dato, pero todavía no tengo cargados los horarios de ${context.restaurantName}. Si querés, puedo tomar tu pedido o ayudarte con una reserva mientras el equipo lo actualiza 😊`;
+  }
+  if (/\b(direccion|ubicacion|donde estan|como llego)\b/.test(normalized)) {
+    return `Todavía no tengo cargada la dirección de ${context.restaurantName}. Para no inventarte un dato, prefiero confirmarlo con el equipo. También puedo ayudarte con el menú o una reserva 😊`;
+  }
+  if (/\b(pago|tarjeta|efectivo)\b/.test(normalized)) {
+    return `No tengo registrados los métodos de pago de ${context.restaurantName}. Si me decís qué necesitás pedir, te ayudo a dejarlo listo y el equipo puede confirmarte ese detalle.`;
+  }
+  if (/\b(delivery|domicilio|envio|llevar|para llevar)\b/.test(normalized)) {
+    return `Todavía no tengo configurada la información de entrega. Puedo ayudarte a revisar el menú y dejar anotada tu solicitud para que el equipo te confirme 😊`;
+  }
+  return `Buena pregunta 😊 Todavía no tengo ese dato cargado, así que prefiero no inventarte una respuesta. Puedo ayudarte con el menú, un pedido o una reserva.`;
+}
+
+function friendlySmalltalk(context: ConversationContext, active = false): string {
+  if (active) {
+    return `¡Con gusto! 😊 Seguimos cuando quieras. Decime si querés continuar con lo que estábamos armando o revisar otra opción.`;
+  }
+  return `${WELCOME_GREETING(context.restaurantName)}\n\n${threeOptionsList(context.menuLink)}`;
 }
 
 function buildOrderSummary(items: ParsedItem[]): string {
@@ -77,7 +131,7 @@ function buildOrderSummary(items: ParsedItem[]): string {
 function exitToInitial(): StateMachineResult {
   return {
     newState: ConversationState.INITIAL,
-    responseMessage: 'Sin problema, vuelve cuando quieras.',
+    responseMessage: 'Listo, lo dejamos hasta acá 😊 No pasa nada. Cuando quieras volver a pedir o reservar, escribime y retomamos desde cero.',
     sideEffects: [],
     pendingOrder: null,
     reservationDraft: null,
@@ -89,7 +143,7 @@ function exitToInitial(): StateMachineResult {
 function offTopicReply(restaurantName: string): StateMachineResult {
   return {
     newState: ConversationState.INITIAL,
-    responseMessage: `Solo puedo ayudarte con pedidos y reservas de ${restaurantName}.`,
+    responseMessage: `Con gusto te ayudo con lo que ofrece ${restaurantName} 😊 Puedo mostrarte el menú, tomar un pedido o reservarte una mesa.`,
     sideEffects: [],
     pendingOrder: null,
     reservationDraft: null,
@@ -104,7 +158,7 @@ function offTopicReply(restaurantName: string): StateMachineResult {
 function offTopicReplyPreserving(restaurantName: string, currentState: ConversationState, context: ConversationContext): StateMachineResult {
   return {
     newState: currentState,
-    responseMessage: `Solo puedo ayudarte con pedidos y reservas de ${restaurantName}.`,
+    responseMessage: `Solo puedo ayudarte con ${restaurantName} 😊 Sigamos con lo que estábamos armando cuando quieras.`,
     sideEffects: [],
     pendingOrder: context.pendingOrder,
     reservationDraft: context.reservationDraft,
@@ -118,27 +172,47 @@ function offTopicReplyPreserving(restaurantName: string, currentState: Conversat
 // conservadora: solo dispara con senales explicitas (palabra "menu", raiz de
 // reserva, o productos identificables), nunca por descarte generico -- asi
 // "mañana a las 8" nunca se confunde con otra intencion.
-type OtherIntent = { kind: 'reservation' } | { kind: 'order'; parsedItems: ParsedItem[] } | { kind: 'menu' };
+type OtherIntent =
+  | { kind: 'reservation' }
+  | { kind: 'order'; parsedItems: ParsedItem[] }
+  | { kind: 'menu' }
+  | { kind: 'faq' }
+  | { kind: 'smalltalk' };
 
 function detectOtherIntent(message: string, menuItems: MenuItem[]): OtherIntent | null {
-  // Sin \b final a proposito, misma razon que isReservation mas abajo: la
-  // raiz "reserv" tiene que cazar reservar/reserva/reservacion.
-  if (/\b(reserv|apartar)/i.test(message)) {
-    return { kind: 'reservation' };
-  }
-  if (/\bmenu\b/i.test(message)) {
+  const normalized = normalizeForMatching(message);
+
+  if (MENU_REQUEST_REGEX.test(normalized)) {
     return { kind: 'menu' };
   }
+
+  // Sin \b final a proposito, misma razon que isReservation mas abajo: la
+  // raiz "reserv" tiene que cazar reservar/reserva/reservacion.
+  if (/\b(reserv|apartar)/i.test(normalized)) {
+    return { kind: 'reservation' };
+  }
+
   const parsedItems = parseOrderText(message, menuItems);
   if (parsedItems) {
     return { kind: 'order', parsedItems };
   }
+
+  if (FAQ_REQUEST_REGEX.test(normalized)) {
+    return { kind: 'faq' };
+  }
+  const isShortSmalltalk = THANKS_REGEX.test(normalized)
+    && normalized.length < 45
+    && !/\b(agrega|agregale|quiero|necesito|me da|dame|pedido|reserva)\b/.test(normalized);
+  if (isShortSmalltalk || GREETING_REGEX.test(normalized)) {
+    return { kind: 'smalltalk' };
+  }
+
   return null;
 }
 
 function switchConfirmPrompt(pending: PendingSwitch): string {
   const otherLabel = pending.kind === 'reservation' ? 'tu reserva' : 'tu pedido';
-  return `Estas a mitad de ${otherLabel} en curso. Queres seguir con eso o preferis hacer otra cosa? Responde "si" para seguir o "no" para cambiar.`;
+  return `Veo que todavía estás armando ${otherLabel} 😊 ¿Querés seguir con eso o pausar y hacer lo nuevo que me pediste? Respondé “sí” para continuar o “no” para cambiar.`;
 }
 
 function pauseForSwitch(kind: PendingSwitch['kind'], fromState: ConversationState, message: string, context: ConversationContext): StateMachineResult {
@@ -157,12 +231,12 @@ function pauseForSwitch(kind: PendingSwitch['kind'], fromState: ConversationStat
 function fieldPromptFor(state: ConversationState): string {
   switch (state) {
     case ConversationState.RESERVATION_DATE:
-      return 'Que dia y hora prefieres? (ej: "manana a las 8", "viernes 20/8 a las 20:30")';
+      return '¡Perfecto! 😊 ¿Qué día y a qué hora te gustaría venir? (ej: “mañana a las 8”, “viernes 20/8 a las 20:30”)';
     case ConversationState.RESERVATION_PARTY:
-      return 'Cuantas personas seran? (1 a 20)';
+      return '¡Vamos avanzando! ¿Para cuántas personas sería la mesa? (de 1 a 20)';
     case ConversationState.RESERVATION_NAME:
     default:
-      return 'A que nombre hacemos la reserva?';
+      return 'Solo me falta el nombre 😊 ¿A nombre de quién hacemos la reserva?';
   }
 }
 
@@ -173,12 +247,46 @@ function nextMissingField(draft: ReservationDraft): ConversationState | null {
   return null;
 }
 
+const MAX_RESERVATION_DAYS = 90;
+
+function reservationDateStatus(value: string, now: Date): 'invalid' | 'past' | 'too_far' | 'ok' {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return 'invalid';
+  if (date <= now) return 'past';
+  const latestAllowed = new Date(now.getTime() + MAX_RESERVATION_DAYS * 24 * 60 * 60 * 1000);
+  if (date > latestAllowed) return 'too_far';
+  return 'ok';
+}
+
+function reservationDateError(status: 'invalid' | 'past' | 'too_far' | 'ok'): string {
+  if (status === 'past') return 'Esa hora ya pasó 😕 Decime otra fecha y hora futura y lo intentamos de nuevo.';
+  if (status === 'too_far') return `Puedo tomar reservas hasta ${MAX_RESERVATION_DAYS} días adelante. Elegí una fecha más cercana y te ayudo con gusto 😊`;
+  return 'No pude entender bien esa fecha 😕 Probemos con “mañana a las 8”, “viernes a las 20:30” o “20/8 a las 8 pm”.';
+}
+
 // Punto unico donde se decide el siguiente paso una vez fusionados los campos
 // (via IA o via el fallback por regex): si falta algo se repregunta ese campo
 // solo, si no se arma el resumen. Asi ambas rutas de extraccion comparten el
 // mismo criterio de "que falta" y el resumen queda igual sea cual sea el
 // origen de los datos.
 function buildReservationStep(draft: ReservationDraft, context: ConversationContext): StateMachineResult {
+  if (draft.reserved_at) {
+    const dateStatus = reservationDateStatus(draft.reserved_at, context.now);
+    if (dateStatus !== 'ok') {
+      const cleanedDraft = { ...draft };
+      delete cleanedDraft.reserved_at;
+      return {
+        newState: ConversationState.RESERVATION_DATE,
+        responseMessage: reservationDateError(dateStatus),
+        sideEffects: [],
+        pendingOrder: null,
+        reservationDraft: cleanedDraft,
+        orderDraft: null,
+        pendingSwitch: null,
+      };
+    }
+  }
+
   const missing = nextMissingField(draft);
 
   if (missing !== null) {
@@ -199,7 +307,7 @@ function buildReservationStep(draft: ReservationDraft, context: ConversationCont
 
   return {
     newState: ConversationState.RESERVATION_CONFIRM,
-    responseMessage: `Resumen:\n- Fecha: ${formattedDate}\n- Personas: ${draft.party_size}\n- Nombre: ${draft.customer_name}${notesLine}\n\nConfirmas? (si/no)`,
+    responseMessage: `¡Ya casi está! ✨ Resumen de tu reserva:\n\n- Fecha: ${formattedDate}\n- Personas: ${draft.party_size}\n- Nombre: ${draft.customer_name}${notesLine}\n\n¿La confirmamos? Respondé “sí” o decime qué querés cambiar.`,
     sideEffects: [],
     pendingOrder: null,
     reservationDraft: draft,
@@ -221,8 +329,8 @@ function buildOrderConfirmStep(draft: OrderDraft, context: ConversationContext):
       newState: ConversationState.TAKING_ORDER,
       responseMessage:
         droppedCount > 0
-          ? 'Ese producto ya no esta disponible. Que otra cosa te gustaria pedir?'
-          : 'No pude identificar los productos de tu pedido. Por favor escribe cantidad y nombre del producto (ej: "2 hamburguesas, 1 coca cola").',
+          ? 'Uy, uno de esos productos ya no está disponible 😕 ¿Qué otra cosa te gustaría pedir?'
+          : 'Quiero ayudarte, pero no logré identificar el producto. Escribime la cantidad y el nombre (ej: “2 hamburguesas y 1 coca cola”) y lo intento de nuevo.',
       sideEffects: [],
       pendingOrder: null,
       reservationDraft: null,
@@ -236,11 +344,11 @@ function buildOrderConfirmStep(draft: OrderDraft, context: ConversationContext):
     notes: draft.notes,
   };
   const notesLine = cleanedDraft.notes ? `\n\nNota: ${cleanedDraft.notes}` : '';
-  const driftNote = droppedCount > 0 ? '\n\n(Uno o mas productos ya no estan disponibles, los saque del pedido.)' : '';
+  const driftNote = droppedCount > 0 ? '\n\nTe aviso: uno o más productos ya no están disponibles y los quité para no cobrarte algo que no podemos preparar.' : '';
 
   return {
     newState: ConversationState.CONFIRMING,
-    responseMessage: `Este es tu pedido:\n\n${buildOrderSummary(items)}${notesLine}${driftNote}\n\nConfirmas? (si/no)`,
+    responseMessage: `¡Va quedando así! 🍽️\n\n${buildOrderSummary(items)}${notesLine}${driftNote}\n\n¿Confirmas que está todo bien? Respondé “sí” o decime qué querés ajustar.`,
     sideEffects: [],
     pendingOrder: items,
     reservationDraft: null,
@@ -260,12 +368,100 @@ function resolveHintedItemId(hint: { menu_item_id: number | null; name_hint: str
   return findMenuItemByName(hint.name_hint, menuItems)?.id ?? null;
 }
 
+function parsePartySizeText(message: string): number | null {
+  const normalized = normalizeForMatching(message);
+  const digitMatch = normalized.match(/^\s*(\d{1,2})\s*(?:personas?|pax)?\s*$/)
+    ?? normalized.match(/\b(\d{1,2})\s*(?:personas?|pax)\b/)
+    ?? normalized.match(/\b(?:para|somos|seremos|seran|con|mejor|cambia)\s+(\d{1,2})\b/);
+  const wordPattern = Object.keys(SPANISH_NUMBER_WORDS).join('|');
+  const wordMatch = normalized.match(new RegExp(`^\\s*(${wordPattern})\\s*(?:personas?)?\\s*$`))
+    ?? normalized.match(new RegExp(`\\b(?:para|somos|seremos|seran|con|mejor|cambia)\\s+(${wordPattern})\\b`));
+  const value = digitMatch?.[1]
+    ? Number(digitMatch[1])
+    : wordMatch?.[1]
+      ? SPANISH_NUMBER_WORDS[wordMatch[1]]
+      : null;
+
+  return value && value >= 1 && value <= 20 ? value : null;
+}
+
+function parseReservationNameText(message: string, enteredFromState: ConversationState): string | null {
+  const trimmed = message.trim();
+  const prefixed = trimmed.match(/(?:a\s+nombre\s+de|mi\s+nombre\s+es|nombre\s*[:=-]|soy)\s+(.+)$/i);
+  const candidate = prefixed?.[1] ?? (enteredFromState === ConversationState.RESERVATION_NAME ? trimmed : null);
+  if (!candidate) return null;
+
+  const clean = candidate
+    .split(/\s+(?:para|con|a\s+las?|el\s+dia|el\s+día)\s+/i)[0]
+    .replace(/[.!?,;:]+$/g, '')
+    .trim();
+
+  return clean.length >= 2 && clean.length <= 80 ? clean : null;
+}
+
+function fallbackReservationDraft(
+  message: string,
+  currentDraft: ReservationDraft,
+  enteredFromState: ConversationState,
+  context: ConversationContext,
+): ReservationDraft {
+  const draft: ReservationDraft = { ...currentDraft };
+  const parsedDate = parseReservationDateTime(message, context.now, context.tenantTimeZone);
+  if (parsedDate) {
+    draft.reserved_at = parsedDate.toISOString();
+  }
+
+  const partySize = parsePartySizeText(message);
+  if (partySize !== null) {
+    draft.party_size = partySize;
+  }
+
+  const customerName = parseReservationNameText(message, enteredFromState);
+  if (customerName) {
+    draft.customer_name = customerName;
+  }
+
+  return draft;
+}
+
+function preserveConversation(
+  currentState: ConversationState,
+  context: ConversationContext,
+  responseMessage: string,
+  sideEffects: StateMachineResult['sideEffects'] = [],
+): StateMachineResult {
+  return {
+    newState: currentState,
+    responseMessage,
+    sideEffects,
+    pendingOrder: context.pendingOrder ?? null,
+    reservationDraft: context.reservationDraft ?? null,
+    orderDraft: context.orderDraft ?? null,
+    pendingSwitch: context.pendingSwitch ?? null,
+  };
+}
+
+function answerOtherIntent(
+  intent: Exclude<OtherIntent, { kind: 'reservation' } | { kind: 'order'; parsedItems: ParsedItem[] }>,
+  currentState: ConversationState,
+  context: ConversationContext,
+  message: string,
+): StateMachineResult {
+  if (intent.kind === 'menu') {
+    return preserveConversation(currentState, context, menuMessage(context), menuSideEffects(context));
+  }
+  if (intent.kind === 'faq') {
+    return preserveConversation(currentState, context, faqMessage(message, context));
+  }
+  return preserveConversation(currentState, context, friendlySmalltalk(context, true));
+}
+
 export async function processMessage(
   currentState: ConversationState,
   message: string,
   context: ConversationContext,
 ): Promise<StateMachineResult> {
-  const normalizedMessage = message.trim().toLowerCase();
+  const normalizedMessage = normalizeForMatching(message);
 
   // Global, antes de mirar el estado: alguien puede intentar manipular el
   // tono o sondear informacion protegida en cualquier punto de la
@@ -281,9 +477,12 @@ export async function processMessage(
   // cualquier punto (tomando un pedido, a mitad de una reserva, etc.). No se
   // resetea nada -- si estaba armando un pedido, sigue ahi cuando vuelva.
   if (HUMAN_HANDOFF_REGEX.test(normalizedMessage)) {
+    const handoffMessage = context.staffNotificationAvailable === false
+      ? `Claro, entiendo 😊 En este momento no tengo habilitado el aviso directo al equipo. Si me contás qué necesitás, igual voy a ayudarte por acá; también podés escribir al restaurante directamente.`
+      : 'Claro, ya le dejé tu mensaje al equipo 😊 En cuanto puedan, te atienden por WhatsApp. Mientras tanto, tu pedido o reserva queda guardado.';
     return {
       newState: currentState,
-      responseMessage: 'Ya le avise a alguien del equipo, en un momento te contactan. Mientras tanto, en que mas te ayudo?',
+      responseMessage: handoffMessage,
       sideEffects: [
         { type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number },
         { type: 'NOTIFY_STAFF', customerPhone: context.conversation.phone_number, message },
@@ -308,7 +507,10 @@ export async function processMessage(
     // resultado era que el bot repetia la misma pregunta sin parar.
     if (enteredFromState !== ConversationState.INITIAL) {
       const other = detectOtherIntent(message, context.menuItems);
-      if (other && other.kind !== 'reservation') {
+      if (other?.kind === 'menu' || other?.kind === 'faq' || other?.kind === 'smalltalk') {
+        return answerOtherIntent(other, enteredFromState, context, message);
+      }
+      if (other?.kind === 'order') {
         return pauseForSwitch('reservation', enteredFromState, message, context);
       }
     }
@@ -317,32 +519,35 @@ export async function processMessage(
     const extraction = await extractReservationInfo(message, currentDraft, context.now, context.tenantTimeZone, context.restaurantName);
 
     if (extraction === null) {
+      const fallbackDraft = fallbackReservationDraft(message, currentDraft, enteredFromState, context);
+      const fallbackChanged =
+        fallbackDraft.reserved_at !== currentDraft.reserved_at
+        || fallbackDraft.party_size !== currentDraft.party_size
+        || fallbackDraft.customer_name !== currentDraft.customer_name;
+
+      if (fallbackChanged) {
+        return buildReservationStep(fallbackDraft, context);
+      }
+
       if (enteredFromState === ConversationState.RESERVATION_DATE) {
-        const parsedDate = parseReservationDateTime(message, context.now, context.tenantTimeZone);
-        if (!parsedDate) {
-          return {
-            newState: ConversationState.RESERVATION_DATE,
-            responseMessage: 'No pude entender la fecha. Por favor intenta con: "manana a las 8", "viernes 20/8 a las 20:30", "hoy a las 14.30".',
-            sideEffects: [],
-            pendingOrder: null,
-            reservationDraft: currentDraft,
-            orderDraft: null,
-            pendingSwitch: null,
-          };
-        }
-        return buildReservationStep({ ...currentDraft, reserved_at: parsedDate.toISOString() }, context);
+        return {
+          newState: ConversationState.RESERVATION_DATE,
+          responseMessage: reservationDateError('invalid'),
+          sideEffects: [],
+          pendingOrder: null,
+          reservationDraft: currentDraft,
+          orderDraft: null,
+          pendingSwitch: null,
+        };
       }
 
       if (enteredFromState === ConversationState.RESERVATION_PARTY) {
-        const trimmed = normalizedMessage.trim();
-        const digit = parseInt(trimmed, 10);
-        const wordMatch = Object.entries(SPANISH_NUMBER_WORDS).find(([word]) => normalizedMessage.startsWith(word));
-        const partySize = !isNaN(digit) && digit >= 1 && digit <= 20 ? digit : wordMatch ? wordMatch[1] : null;
+        const partySize = parsePartySizeText(message);
 
         if (partySize === null || partySize < 1 || partySize > 20) {
           return {
             newState: ConversationState.RESERVATION_PARTY,
-            responseMessage: 'Por favor responde un numero entre 1 y 20. (ej: "4" o "cuatro")',
+            responseMessage: 'Necesito un número entre 1 y 20 😊 Podés responder “4”, “somos 4” o “cuatro personas”.',
             sideEffects: [],
             pendingOrder: null,
             reservationDraft: currentDraft,
@@ -354,11 +559,11 @@ export async function processMessage(
       }
 
       if (enteredFromState === ConversationState.RESERVATION_NAME) {
-        const name = message.trim();
-        if (name.length < 2 || name.length > 80) {
+        const name = parseReservationNameText(message, enteredFromState);
+        if (!name) {
           return {
             newState: ConversationState.RESERVATION_NAME,
-            responseMessage: 'El nombre debe tener entre 2 y 80 caracteres. Por favor intenta de nuevo.',
+            responseMessage: 'El nombre debe tener entre 2 y 80 caracteres. Probá escribiendo solo tu nombre, por ejemplo: “Ana”.',
             sideEffects: [],
             pendingOrder: null,
             reservationDraft: currentDraft,
@@ -372,7 +577,7 @@ export async function processMessage(
       if (enteredFromState === ConversationState.RESERVATION_CONFIRM) {
         return {
           newState: ConversationState.RESERVATION_CONFIRM,
-          responseMessage: 'Por favor responde "si" para confirmar o "no" para modificar tu reserva.',
+          responseMessage: 'Cuando estés listo/a, respondé “sí” para confirmarla; si querés cambiar algo, decime qué ajustamos 😊',
           sideEffects: [],
           pendingOrder: null,
           reservationDraft: currentDraft,
@@ -381,18 +586,18 @@ export async function processMessage(
         };
       }
 
-      // enteredFromState === INITIAL: sin IA no se intenta leer fecha/personas/
-      // nombre del mensaje que disparo la reserva, igual que en el flujo original.
+      // INITIAL también intenta aprovechar los datos que el cliente ya escribió
+      // (por ejemplo: "mañana a las 8 para 4 a nombre de Ana").
       return buildReservationStep(currentDraft, context);
     }
 
     const draft: ReservationDraft = { ...currentDraft };
 
     if (extraction.reserved_at) {
-      const parsedDate = new Date(extraction.reserved_at);
-      if (parsedDate > context.now) {
-        draft.reserved_at = extraction.reserved_at;
-      }
+      // buildReservationStep valida pasado, invalido y fuera de la ventana de
+      // 90 dias y devuelve una repregunta clara; no dejamos el dato viejo en
+      // silencio cuando el cliente intenta corregirlo.
+      draft.reserved_at = extraction.reserved_at;
     }
     if (extraction.party_size) {
       draft.party_size = extraction.party_size;
@@ -415,13 +620,21 @@ export async function processMessage(
     }
 
     const currentDraft: OrderDraft = context.orderDraft ?? { items: [] };
+    const other = detectOtherIntent(message, context.menuItems);
+    if (other?.kind === 'menu' || other?.kind === 'faq' || other?.kind === 'smalltalk') {
+      return answerOtherIntent(other, enteredFromState, context, message);
+    }
+    if (other?.kind === 'reservation') {
+      return pauseForSwitch('order', enteredFromState, message, context);
+    }
+
     const extraction = await extractOrderInfo(message, currentDraft, context.menuItems, context.restaurantName);
 
     if (extraction === null) {
       if (enteredFromState === ConversationState.CONFIRMING) {
         return {
           newState: ConversationState.CONFIRMING,
-          responseMessage: 'Por favor responde "si" para confirmar o "no" para modificar tu pedido.',
+          responseMessage: 'Cuando estés listo/a, respondé “sí” para confirmarlo; si querés ajustar algo, decime qué cambiamos 😊',
           sideEffects: [],
           pendingOrder: context.pendingOrder,
           reservationDraft: null,
@@ -433,17 +646,12 @@ export async function processMessage(
       // TAKING_ORDER (o MENU_SENT cayendo aca): antes de intentar el re-parseo
       // completo de siempre, ver si en realidad el cliente cambio de tema
       // (quiere reservar, pide el menu de nuevo) y pausar con confirmacion.
-      const other = detectOtherIntent(message, context.menuItems);
-      if (other?.kind === 'reservation') {
-        return pauseForSwitch('order', enteredFromState, message, context);
-      }
-
       const parsedItems = parseOrderText(message, context.menuItems);
       if (!parsedItems) {
         return {
           newState: ConversationState.TAKING_ORDER,
-          responseMessage:
-            'No pude identificar los productos de tu pedido. Por favor escribe cantidad y nombre del producto (ej: "2 hamburguesas, 1 coca cola").',
+            responseMessage:
+            'No logré identificar el producto todavía 😅 Escribime la cantidad y el nombre (ej: “2 hamburguesas y 1 coca cola”) y lo revisamos.',
           sideEffects: [],
           pendingOrder: null,
           reservationDraft: null,
@@ -468,8 +676,8 @@ export async function processMessage(
         responseMessage:
           extraction.off_flow_reply ??
           (enteredFromState === ConversationState.CONFIRMING
-            ? 'Por favor responde "si" para confirmar o "no" para modificar tu pedido.'
-            : 'Que te gustaria pedir?'),
+            ? 'Cuando estés listo/a, respondé “sí” para confirmar; si querés ajustar algo, decime qué cambiamos 😊'
+            : '¿Qué te gustaría pedir? Podés escribirme la cantidad y el producto, aunque lo digás con tus propias palabras.'),
         sideEffects: [],
         pendingOrder: context.pendingOrder,
         reservationDraft: null,
@@ -498,7 +706,11 @@ export async function processMessage(
       }
     }
 
-    const notes = extraction.notes ? (currentDraft.notes ? `${currentDraft.notes}; ${extraction.notes}` : extraction.notes) : currentDraft.notes;
+    const notes = extraction.clear_all
+      ? extraction.notes ?? undefined
+      : extraction.notes
+        ? (currentDraft.notes ? `${currentDraft.notes}; ${extraction.notes}` : extraction.notes)
+        : currentDraft.notes;
 
     return buildOrderConfirmStep({ items, notes }, context);
   }
@@ -514,14 +726,10 @@ export async function processMessage(
       if (optionMatch) {
         const option = optionMatch[1];
         if (option === '1') {
-          const menuLinkLine = context.menuLink ? `\n\nPuedes ver el menu completo aqui: ${context.menuLink}` : '';
           return {
             newState: ConversationState.TAKING_ORDER,
-            responseMessage: `Dale! Te comparto el menu.${menuLinkLine}\n\nContame que te gustaria pedir (ej: "2 hamburguesas, 1 coca cola").`,
-            sideEffects: [
-              { type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number },
-              { type: 'SEND_MENU', phoneNumber: context.conversation.phone_number, items: context.menuItems },
-            ],
+            responseMessage: `${menuMessage(context)}\n\nCuando elijas, escribime la cantidad y lo preparamos juntos 😊`,
+            sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }, ...menuSideEffects(context)],
             pendingOrder: null,
             reservationDraft: null,
             orderDraft: null,
@@ -529,7 +737,9 @@ export async function processMessage(
           };
         }
         if (option === '2') {
-          const result = await collectReservationInfo(ConversationState.INITIAL);
+          // El "2" es el atajo de reserva, no una cantidad de personas. No
+          // se debe re-interpretar ese mismo texto como dato del borrador.
+          const result = buildReservationStep({}, context);
           return {
             ...result,
             sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }, ...result.sideEffects],
@@ -538,7 +748,7 @@ export async function processMessage(
         if (option === '3') {
           return {
             newState: ConversationState.INITIAL,
-            responseMessage: 'Contame que necesitas saber sobre el restaurante.',
+            responseMessage: '¡Claro! 😊 Escribime tu pregunta y te digo lo que tenga confirmado del restaurante.',
             sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
             pendingOrder: null,
             reservationDraft: null,
@@ -546,30 +756,57 @@ export async function processMessage(
             pendingSwitch: null,
           };
         }
-        // option === '4': ver el menu. Sin link cargado no hay nada que
-        // mostrar, se trata igual que la opcion 1 (arrancar pedido).
-        if (context.menuLink) {
-          return {
-            newState: ConversationState.TAKING_ORDER,
-            responseMessage: `Aca esta el menu: ${context.menuLink}\n\nContame que te gustaria pedir (ej: "2 hamburguesas, 1 coca cola").`,
-            sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
-            pendingOrder: null,
-            reservationDraft: null,
-            orderDraft: null,
-            pendingSwitch: null,
-          };
-        }
+        // option === '4': el cliente pidió explícitamente ver el menú. Aunque
+        // no haya link, la lista interactiva sigue siendo útil.
+        return {
+          newState: ConversationState.TAKING_ORDER,
+          responseMessage: `${menuMessage(context)}\n\nCuando elijas, escribime la cantidad y lo preparamos juntos 😊`,
+          sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }, ...menuSideEffects(context)],
+          pendingOrder: null,
+          reservationDraft: null,
+          orderDraft: null,
+          pendingSwitch: null,
+        };
+      }
+
+      // Preguntas de menú y FAQ conocidas no necesitan IA y tampoco deben
+      // convertir una consulta puntual en un pedido o borrar una reserva.
+      if (MENU_REQUEST_REGEX.test(normalizedMessage)) {
+        return {
+          newState: ConversationState.TAKING_ORDER,
+          responseMessage: menuMessage(context),
+          sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }, ...menuSideEffects(context)],
+          pendingOrder: null,
+          reservationDraft: null,
+          orderDraft: null,
+          pendingSwitch: null,
+        };
       }
 
       // Sin \b final a proposito: la raiz "reserv" tiene que cazar reservar,
       // reserva y reservacion. Cerrarla con \b solo cazaria la palabra exacta.
-      const isReservation = /\b(reserv|apartar|mesa)/i.test(message);
+      const isReservation = /\b(reserv|apartar|mesa)/i.test(normalizedMessage);
 
       if (isReservation) {
         const result = await collectReservationInfo(ConversationState.INITIAL);
         return {
           ...result,
           sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }, ...result.sideEffects],
+        };
+      }
+
+      // Una intencion explicita de reserva gana sobre una palabra secundaria
+      // como "hora": "quiero reservar, a que hora" debe abrir la reserva y
+      // no quedarse en la respuesta generica de FAQ.
+      if (FAQ_REQUEST_REGEX.test(normalizedMessage)) {
+        return {
+          newState: ConversationState.INITIAL,
+          responseMessage: faqMessage(message, context),
+          sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
+          pendingOrder: null,
+          reservationDraft: null,
+          orderDraft: null,
+          pendingSwitch: null,
         };
       }
 
@@ -608,6 +845,18 @@ export async function processMessage(
         };
       }
 
+      if (THANKS_REGEX.test(normalizedMessage) && normalizedMessage.length < 45) {
+        return {
+          newState: ConversationState.INITIAL,
+          responseMessage: `¡Con gusto! 😊\n\n${threeOptionsList(context.menuLink)}`,
+          sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
+          pendingOrder: null,
+          reservationDraft: null,
+          orderDraft: null,
+          pendingSwitch: null,
+        };
+      }
+
       const routed = await routeConversationIntent(message, context.restaurantName, context.menuLink);
 
       if (routed?.intent === 'reservation') {
@@ -624,7 +873,7 @@ export async function processMessage(
         // depender de que el modelo respete tono/emojis/las 3 opciones.
         return {
           newState: ConversationState.INITIAL,
-          responseMessage: `${WELCOME_GREETING(context.restaurantName)}\n\n${threeOptionsList(context.menuLink)}`,
+          responseMessage: friendlySmalltalk(context),
           sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
           pendingOrder: null,
           reservationDraft: null,
@@ -634,11 +883,9 @@ export async function processMessage(
       }
 
       if (routed?.intent === 'faq') {
-        // Aca si se usa el reply_text de la IA: una pregunta puntual (horario,
-        // metodos de pago) necesita datos reales, no el saludo generico.
         return {
           newState: ConversationState.INITIAL,
-          responseMessage: routed.reply_text ?? `${WELCOME_GREETING(context.restaurantName)}\n\n${threeOptionsList(context.menuLink)}`,
+          responseMessage: faqMessage(message, context),
           sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
           pendingOrder: null,
           reservationDraft: null,
@@ -657,7 +904,7 @@ export async function processMessage(
       if (routed?.intent === 'unclear') {
         return {
           newState: ConversationState.INITIAL,
-          responseMessage: `${WELCOME_GREETING(context.restaurantName)}\n\n${threeOptionsList(context.menuLink)}\n\nContame que necesitas.`,
+          responseMessage: `${WELCOME_GREETING(context.restaurantName)}\n\n${threeOptionsList(context.menuLink)}\n\nContame qué necesitás y lo vemos juntos.`,
           sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
           pendingOrder: null,
           reservationDraft: null,
@@ -686,14 +933,10 @@ export async function processMessage(
       // no encontro productos: comportamiento de siempre, mandar el menu y
       // pasar a TAKING_ORDER. Texto fijo, no generado por IA: cero costo y
       // cero superficie de manipulacion en el primer contacto.
-      const menuLinkLine = context.menuLink ? `\n\nPuedes ver el menu completo aqui: ${context.menuLink}` : '';
       return {
         newState: ConversationState.TAKING_ORDER,
-        responseMessage: `${WELCOME_GREETING(context.restaurantName)}${menuLinkLine}\n\n${threeOptionsList(context.menuLink)}\n\nContame que te gustaria pedir (ej: "2 hamburguesas, 1 coca cola").`,
-        sideEffects: [
-          { type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number },
-          { type: 'SEND_MENU', phoneNumber: context.conversation.phone_number, items: context.menuItems },
-        ],
+        responseMessage: `${WELCOME_GREETING(context.restaurantName)}\n\n${menuMessage(context)}\n\n${threeOptionsList(context.menuLink)}\n\nSi querés pedir, escribime la cantidad y el producto; yo te ayudo a armarlo 😊`,
+        sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }, ...menuSideEffects(context)],
         pendingOrder: null,
         reservationDraft: null,
         orderDraft: null,
@@ -710,8 +953,10 @@ export async function processMessage(
     }
 
     case ConversationState.CONFIRMING: {
-      const isConfirmation = CONFIRMATION_REGEX.test(normalizedMessage);
-      const isRejection = REJECTION_REGEX.test(normalizedMessage);
+      const explicitlyChangesFlow = /\b(cambiar|pausar|hacer lo nuevo|mejor eso|otra cosa|quiero reservar|quiero pedir)\b/.test(normalizedMessage);
+      const explicitlyKeepsFlow = /\b(seguir|continuar|terminar|lo que estabamos|mi pedido|mi reserva)\b/.test(normalizedMessage);
+      const isConfirmation = (CONFIRMATION_REGEX.test(normalizedMessage) || explicitlyKeepsFlow) && !explicitlyChangesFlow;
+      const isRejection = REJECTION_REGEX.test(normalizedMessage) || explicitlyChangesFlow;
 
       if (isConfirmation && context.pendingOrder && context.pendingOrder.length > 0) {
         // Re-validar contra el menu fresco antes de confirmar a ciegas: si
@@ -727,7 +972,7 @@ export async function processMessage(
 
         return {
           newState: ConversationState.ORDER_PLACED,
-          responseMessage: `Tu pedido fue confirmado. Numero de orden: ${ORDER_ID_PLACEHOLDER}. Te avisaremos cuando este listo.`,
+          responseMessage: `¡Listo, pedido confirmado! 🎉\nNúmero de orden: ${ORDER_ID_PLACEHOLDER}\nTe avisamos por acá cuando esté listo. ¡Gracias por elegirnos!`,
           sideEffects: [
             {
               type: 'CREATE_ORDER',
@@ -746,7 +991,7 @@ export async function processMessage(
       if (isRejection) {
         return {
           newState: ConversationState.TAKING_ORDER,
-          responseMessage: 'Sin problema, decime que productos deseas pedir.',
+          responseMessage: 'Perfecto, no lo confirmo todavía 😊 Podés quitar, cambiar o agregar productos y armamos otro resumen.',
           sideEffects: [],
           pendingOrder: null,
           reservationDraft: null,
@@ -762,15 +1007,25 @@ export async function processMessage(
     }
 
     case ConversationState.ORDER_PLACED: {
-      return {
-        newState: ConversationState.INITIAL,
-        responseMessage: 'Deseas hacer un nuevo pedido? Escribenos cuando quieras.',
-        sideEffects: [],
+      if (THANKS_REGEX.test(normalizedMessage) && normalizedMessage.length < 45 && !/\b(pedido|reserva|menu|menu)\b/.test(normalizedMessage)) {
+        return {
+          newState: ConversationState.INITIAL,
+          responseMessage: '¡Con mucho gusto! 😊 Si querés hacer otro pedido o reservar una mesa, escribime y seguimos.',
+          sideEffects: [],
+          pendingOrder: null,
+          reservationDraft: null,
+          orderDraft: null,
+          pendingSwitch: null,
+        };
+      }
+      return processMessage(ConversationState.INITIAL, message, {
+        ...context,
+        conversation: { ...context.conversation, state: ConversationState.INITIAL },
         pendingOrder: null,
         reservationDraft: null,
         orderDraft: null,
         pendingSwitch: null,
-      };
+      });
     }
 
     case ConversationState.RESERVATION_DATE:
@@ -795,13 +1050,16 @@ export async function processMessage(
         // webhook corre en fire-and-forget esa excepcion se traga: ni se guarda
         // la conversacion ni se responde, y el cliente queda atrapado en este
         // estado repitiendo "si" sin recibir nada.
-        if (new Date(draft.reserved_at) <= context.now) {
+        const dateStatus = reservationDateStatus(draft.reserved_at, context.now);
+        if (dateStatus !== 'ok') {
+          const cleanedDraft = { ...draft };
+          delete cleanedDraft.reserved_at;
           return {
             newState: ConversationState.RESERVATION_DATE,
-            responseMessage: 'Esa hora ya paso. Que dia y hora prefieres?',
+            responseMessage: reservationDateError(dateStatus),
             sideEffects: [],
             pendingOrder: null,
-            reservationDraft: null,
+            reservationDraft: cleanedDraft,
             orderDraft: null,
             pendingSwitch: null,
           };
@@ -809,7 +1067,7 @@ export async function processMessage(
 
         return {
           newState: ConversationState.RESERVATION_PLACED,
-          responseMessage: `Tu reserva fue confirmada. Numero de reserva: ${RESERVATION_ID_PLACEHOLDER}. Te esperamos!`,
+          responseMessage: `¡Reserva confirmada! 🎉\nNúmero de reserva: ${RESERVATION_ID_PLACEHOLDER}\nTe esperamos con mucho gusto. Si necesitás cambiar algo, escribinos con tiempo 😊`,
           sideEffects: [
             { type: 'CREATE_RESERVATION', phoneNumber: context.conversation.phone_number, draft },
           ],
@@ -823,7 +1081,7 @@ export async function processMessage(
       if (isRejection) {
         return {
           newState: ConversationState.RESERVATION_DATE,
-          responseMessage: 'Sin problema, empecemos de nuevo. Que dia y hora prefieres?',
+          responseMessage: 'Perfecto, la ajustamos 😊 Empecemos por la fecha: ¿qué día y a qué hora te gustaría venir?',
           sideEffects: [],
           pendingOrder: null,
           reservationDraft: null,
@@ -839,15 +1097,25 @@ export async function processMessage(
     }
 
     case ConversationState.RESERVATION_PLACED: {
-      return {
-        newState: ConversationState.INITIAL,
-        responseMessage: 'Deseas hacer otra reserva o un pedido? Escribenos cuando quieras.',
-        sideEffects: [],
+      if (THANKS_REGEX.test(normalizedMessage) && normalizedMessage.length < 45 && !/\b(pedido|reserva|menu|menu)\b/.test(normalizedMessage)) {
+        return {
+          newState: ConversationState.INITIAL,
+          responseMessage: '¡Con mucho gusto! 😊 Si querés hacer un pedido o reservar otra mesa, escribime cuando quieras.',
+          sideEffects: [],
+          pendingOrder: null,
+          reservationDraft: null,
+          orderDraft: null,
+          pendingSwitch: null,
+        };
+      }
+      return processMessage(ConversationState.INITIAL, message, {
+        ...context,
+        conversation: { ...context.conversation, state: ConversationState.INITIAL },
         pendingOrder: null,
         reservationDraft: null,
         orderDraft: null,
         pendingSwitch: null,
-      };
+      });
     }
 
     case ConversationState.SWITCH_CONFIRM: {
@@ -858,8 +1126,10 @@ export async function processMessage(
         return processMessage(ConversationState.INITIAL, message, { ...context, conversation: { ...context.conversation, state: ConversationState.INITIAL } });
       }
 
-      const isConfirmation = CONFIRMATION_REGEX.test(normalizedMessage);
-      const isRejection = REJECTION_REGEX.test(normalizedMessage);
+      const explicitlyChangesFlow = /\b(cambiar|pausar|hacer lo nuevo|mejor eso|otra cosa|quiero reservar|quiero pedir)\b/.test(normalizedMessage);
+      const explicitlyKeepsFlow = /\b(seguir|continuar|terminar|lo que estabamos|mi pedido|mi reserva)\b/.test(normalizedMessage);
+      const isConfirmation = (CONFIRMATION_REGEX.test(normalizedMessage) || explicitlyKeepsFlow) && !explicitlyChangesFlow;
+      const isRejection = REJECTION_REGEX.test(normalizedMessage) || explicitlyChangesFlow;
 
       if (isConfirmation) {
         // El cliente prefiere seguir con lo que tenia en curso: se descarta la
@@ -878,7 +1148,7 @@ export async function processMessage(
         }
         return {
           newState: pending.fromState,
-          responseMessage: 'Dale, seguimos con tu pedido. Que mas te gustaria agregar o confirmas?',
+          responseMessage: 'Dale, seguimos con tu pedido 😊 ¿Querés agregar algo más o ya lo confirmamos?',
           sideEffects: [],
           pendingOrder: context.pendingOrder,
           reservationDraft: null,

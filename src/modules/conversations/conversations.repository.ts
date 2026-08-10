@@ -33,27 +33,25 @@ export async function upsertConversation(tenantId: number, input: UpsertConversa
   const orderDraft = input.order_draft !== undefined ? JSON.stringify(input.order_draft) : null;
   const pendingSwitch = input.pending_switch !== undefined ? JSON.stringify(input.pending_switch) : null;
 
-  // nudge_sent_at se resetea a NULL siempre: un mensaje nuevo del cliente
-  // demuestra que sigue ahi, asi que cualquier aviso de inactividad pendiente
-  // deja de aplicar.
-  const updateResult = await pool.query(
-    `UPDATE conversations SET state = $2, last_message = $3, reservation_draft = $5, order_draft = $6, pending_switch = $7, nudge_sent_at = NULL, updated_at = NOW()
-     WHERE tenant_id = $1 AND phone_number = $4
-     RETURNING ${COLUMNS}`,
-    [tenantId, input.state, input.last_message, input.phone_number, reservationDraft, orderDraft, pendingSwitch],
-  );
-
-  if (updateResult.rows[0]) {
-    return mapRow(updateResult.rows[0]);
-  }
-
-  const insertResult = await pool.query(
+  // Un solo INSERT ... ON CONFLICT evita que dos mensajes consecutivos creen
+  // la misma conversación durante la carrera update-then-insert anterior.
+  // nudge_sent_at se resetea a NULL siempre: un mensaje nuevo demuestra que el
+  // cliente sigue ahi y el aviso pendiente deja de aplicar.
+  const result = await pool.query(
     `INSERT INTO conversations (tenant_id, phone_number, state, last_message, reservation_draft, order_draft, pending_switch, created_at, updated_at)
      VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
+     ON CONFLICT (tenant_id, phone_number) DO UPDATE SET
+       state = EXCLUDED.state,
+       last_message = EXCLUDED.last_message,
+       reservation_draft = EXCLUDED.reservation_draft,
+       order_draft = EXCLUDED.order_draft,
+       pending_switch = EXCLUDED.pending_switch,
+       nudge_sent_at = NULL,
+       updated_at = NOW()
      RETURNING ${COLUMNS}`,
     [tenantId, input.phone_number, input.state, input.last_message, reservationDraft, orderDraft, pendingSwitch],
   );
-  return mapRow(insertResult.rows[0]);
+  return mapRow(result.rows[0]);
 }
 
 // Tope duro por tick: si el proceso estuvo caido un rato y se acumularon
