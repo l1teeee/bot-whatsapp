@@ -1,5 +1,6 @@
 import type { MenuItem } from '../menu/menu.types';
 import type { ParsedItem } from '../../shared/utils/order-parser';
+import type { Order, OrderItem } from '../orders/orders.types';
 
 export enum ConversationState {
   INITIAL = 0,
@@ -67,12 +68,14 @@ export interface Conversation {
 
 // Estados que cuentan como "flujo en curso" para el aviso de inactividad: si
 // el cliente esta en cualquiera de estos y se queda callado, se le pregunta
-// si sigue ahi. INITIAL y los *_PLACED quedan afuera porque no hay nada
-// pendiente que perder.
+// si sigue ahi. ORDER_PLACED tambien se incluye mientras su ultimo pedido
+// siga pendiente o en preparacion; el seguimiento no termina al confirmar el
+// pedido, sino cuando el equipo lo marca como completado o cancelado.
 export const ACTIVE_FLOW_STATES: readonly ConversationState[] = [
   ConversationState.MENU_SENT,
   ConversationState.TAKING_ORDER,
   ConversationState.CONFIRMING,
+  ConversationState.ORDER_PLACED,
   ConversationState.RESERVATION_DATE,
   ConversationState.RESERVATION_PARTY,
   ConversationState.RESERVATION_NAME,
@@ -99,6 +102,9 @@ export interface ConversationContext {
   restaurantName: string;
   menuLink: string | null;
   tenantTimeZone: string;
+  // Ultimo pedido persistido del cliente. Se carga fresco en cada mensaje
+  // para que el bot nunca decida editar con un estado obsoleto.
+  latestOrder?: Order | null;
   // Se usa para no prometer que se avisó al equipo cuando el tenant todavía
   // no configuró un número de notificaciones.
   staffNotificationAvailable?: boolean;
@@ -110,6 +116,7 @@ export type SideEffect =
   | { type: 'SEND_TEXT'; phoneNumber: string; message: string }
   | { type: 'SEND_MENU'; phoneNumber: string; items: MenuItem[] }
   | { type: 'CREATE_ORDER'; phoneNumber: string; items: OrderDraftItem[]; notes?: string }
+  | { type: 'UPDATE_ORDER'; orderId: number; items: OrderItem[]; notes: string | null }
   | { type: 'CREATE_RESERVATION'; phoneNumber: string; draft: ReservationDraft }
   | { type: 'NOTIFY_STAFF'; customerPhone: string; message: string };
 

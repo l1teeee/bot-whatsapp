@@ -65,10 +65,24 @@ const MAX_PER_TICK = 200;
 export async function findConversationsNeedingNudge(staleMinutes: number): Promise<Conversation[]> {
   const result = await pool.query(
     `SELECT ${COLUMNS} FROM conversations
-     WHERE state = ANY($1) AND nudge_sent_at IS NULL AND updated_at < NOW() - ($2 || ' minutes')::interval
+     WHERE state = ANY($1)
+       AND (
+         state <> $2
+         OR COALESCE((
+           SELECT o.status::text
+           FROM orders o
+           WHERE o.tenant_id = conversations.tenant_id
+             AND o.phone_number = conversations.phone_number
+             AND o.deleted_at IS NULL
+           ORDER BY o.created_at DESC, o.id DESC
+           LIMIT 1
+         ), 'completed') IN ('pending', 'processing')
+       )
+       AND nudge_sent_at IS NULL
+       AND updated_at < NOW() - ($3 || ' minutes')::interval
      ORDER BY updated_at ASC
      LIMIT ${MAX_PER_TICK}`,
-    [ACTIVE_FLOW_STATES, staleMinutes],
+    [ACTIVE_FLOW_STATES, ConversationState.ORDER_PLACED, staleMinutes],
   );
   return result.rows.map(mapRow);
 }
@@ -82,10 +96,13 @@ export async function markNudgeSent(id: number): Promise<void> {
 export async function findConversationsNeedingAutoClose(graceMinutes: number): Promise<Conversation[]> {
   const result = await pool.query(
     `SELECT ${COLUMNS} FROM conversations
-     WHERE state = ANY($1) AND nudge_sent_at IS NOT NULL AND nudge_sent_at < NOW() - ($2 || ' minutes')::interval
+     WHERE state = ANY($1)
+       AND state <> $2
+       AND nudge_sent_at IS NOT NULL
+       AND nudge_sent_at < NOW() - ($3 || ' minutes')::interval
      ORDER BY nudge_sent_at ASC
      LIMIT ${MAX_PER_TICK}`,
-    [ACTIVE_FLOW_STATES, graceMinutes],
+    [ACTIVE_FLOW_STATES, ConversationState.ORDER_PLACED, graceMinutes],
   );
   return result.rows.map(mapRow);
 }
@@ -96,5 +113,17 @@ export async function resetConversationToInitial(id: number): Promise<void> {
      SET state = $2, reservation_draft = NULL, order_draft = NULL, pending_switch = NULL, nudge_sent_at = NULL, updated_at = NOW()
      WHERE id = $1`,
     [id, ConversationState.INITIAL],
+  );
+}
+
+// El seguimiento de un pedido solo termina cuando el equipo lo lleva a un
+// estado terminal. No se toca una conversacion que ya haya comenzado un
+// pedido/reserva nuevo despues de la orden anterior.
+export async function closeOrderTrackingConversation(tenantId: number, phoneNumber: string): Promise<void> {
+  await pool.query(
+    `UPDATE conversations
+     SET state = $3, reservation_draft = NULL, order_draft = NULL, pending_switch = NULL, nudge_sent_at = NULL, updated_at = NOW()
+     WHERE tenant_id = $1 AND phone_number = $2 AND state = $4`,
+    [tenantId, phoneNumber, ConversationState.INITIAL, ConversationState.ORDER_PLACED],
   );
 }

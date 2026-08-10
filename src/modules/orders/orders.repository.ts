@@ -1,15 +1,7 @@
 import { pool } from '../../config/db';
-import type { Order, OrderLog, CreateOrderInput, ListOrdersQuery, OrderStatus } from './orders.types';
+import type { Order, OrderItem, OrderLog, CreateOrderInput, ListOrdersQuery, OrderStatus } from './orders.types';
 
-export async function insertOrder(tenantId: number, input: CreateOrderInput): Promise<Order> {
-  const result = await pool.query(
-    `INSERT INTO orders (tenant_id, phone_number, items, total, status, notes, position, created_at, updated_at)
-     VALUES ($1, $2, $3::jsonb, $4, $5, $6, 0, NOW(), NOW())
-     RETURNING id, tenant_id, phone_number, items, total, status, notes, position, created_at, updated_at`,
-    [tenantId, input.phone_number, JSON.stringify(input.items), input.total, 'pending', input.notes || null]
-  );
-
-  const row = result.rows[0];
+function mapOrderRow(row: Record<string, any>): Order {
   return {
     id: row.id,
     tenant_id: row.tenant_id,
@@ -24,6 +16,17 @@ export async function insertOrder(tenantId: number, input: CreateOrderInput): Pr
   };
 }
 
+export async function insertOrder(tenantId: number, input: CreateOrderInput): Promise<Order> {
+  const result = await pool.query(
+    `INSERT INTO orders (tenant_id, phone_number, items, total, status, notes, position, created_at, updated_at)
+     VALUES ($1, $2, $3::jsonb, $4, $5, $6, 0, NOW(), NOW())
+     RETURNING id, tenant_id, phone_number, items, total, status, notes, position, created_at, updated_at`,
+    [tenantId, input.phone_number, JSON.stringify(input.items), input.total, 'pending', input.notes || null]
+  );
+
+  return mapOrderRow(result.rows[0]);
+}
+
 export async function findOrderById(tenantId: number, id: number): Promise<Order | null> {
   const result = await pool.query(
     'SELECT id, tenant_id, phone_number, items, total, status, notes, position, created_at, updated_at FROM orders WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL',
@@ -32,19 +35,20 @@ export async function findOrderById(tenantId: number, id: number): Promise<Order
 
   if (result.rows.length === 0) return null;
 
-  const row = result.rows[0];
-  return {
-    id: row.id,
-    tenant_id: row.tenant_id,
-    phone_number: row.phone_number,
-    items: row.items,
-    total: Number(row.total),
-    status: row.status as OrderStatus,
-    notes: row.notes,
-    position: row.position,
-    created_at: row.created_at,
-    updated_at: row.updated_at,
-  };
+  return mapOrderRow(result.rows[0]);
+}
+
+export async function findLatestOrderByPhoneNumber(tenantId: number, phoneNumber: string): Promise<Order | null> {
+  const result = await pool.query(
+    `SELECT id, tenant_id, phone_number, items, total, status, notes, position, created_at, updated_at
+     FROM orders
+     WHERE tenant_id = $1 AND phone_number = $2 AND deleted_at IS NULL
+     ORDER BY created_at DESC, id DESC
+     LIMIT 1`,
+    [tenantId, phoneNumber],
+  );
+
+  return result.rows[0] ? mapOrderRow(result.rows[0]) : null;
 }
 
 export async function findOrderLogsByOrderId(tenantId: number, orderId: number): Promise<OrderLog[]> {
@@ -127,19 +131,25 @@ export async function updateOrderStatusById(
 
   if (result.rows.length === 0) return null;
 
-  const row = result.rows[0];
-  return {
-    id: row.id,
-    tenant_id: row.tenant_id,
-    phone_number: row.phone_number,
-    items: row.items,
-    total: Number(row.total),
-    status: row.status as OrderStatus,
-    notes: row.notes,
-    position: row.position,
-    created_at: row.created_at,
-    updated_at: row.updated_at,
-  };
+  return mapOrderRow(result.rows[0]);
+}
+
+export async function updateOrderContentIfPending(
+  tenantId: number,
+  id: number,
+  items: OrderItem[],
+  total: number,
+  notes: string | null,
+): Promise<Order | null> {
+  const result = await pool.query(
+    `UPDATE orders
+     SET items = $1::jsonb, total = $2, notes = $3, updated_at = NOW()
+     WHERE tenant_id = $4 AND id = $5 AND status = 'pending' AND deleted_at IS NULL
+     RETURNING id, tenant_id, phone_number, items, total, status, notes, position, created_at, updated_at`,
+    [JSON.stringify(items), total, notes, tenantId, id],
+  );
+
+  return result.rows[0] ? mapOrderRow(result.rows[0]) : null;
 }
 
 export async function insertOrderLog(tenantId: number, orderId: number, statusChange: string, notes: string | undefined): Promise<void> {

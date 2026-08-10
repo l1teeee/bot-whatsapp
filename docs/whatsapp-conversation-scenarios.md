@@ -44,13 +44,17 @@ Evitar:
 4. Un mensaje recibido como `interactive` se procesa igual que uno de texto.
 5. Imagen, audio, documento, ubicación o sticker recibe una respuesta de ayuda
    por texto; no se ignora sin explicación.
-6. Un mensaje nuevo después de confirmar un pedido o una reserva se reprocesa
-   desde `INITIAL`, salvo que sea un agradecimiento breve.
-7. Un reintento de Meta con el mismo `message_id` no crea otro pedido ni otra
+6. Después de confirmar un pedido, el último pedido se consulta en cada
+   mensaje: mientras esté `pending` o `processing`, `ORDER_PLACED` sigue vivo;
+   el seguimiento termina cuando el panel lo marca `completed` o `cancelled`.
+7. Un mensaje que pida agregar, quitar, cambiar o anotar algo solo puede
+   modificar una orden `pending`; `processing` y los estados terminales son de
+   solo lectura.
+8. Un reintento de Meta con el mismo `message_id` no crea otro pedido ni otra
    reserva.
-8. Si OpenAI no está configurado o falla, el bot sigue funcionando con los
+9. Si OpenAI no está configurado o falla, el bot sigue funcionando con los
    parsers deterministas y nunca deja el turno sin una respuesta segura.
-9. Si un dato del restaurante no está en la base, se comunica que falta ese dato
+10. Si un dato del restaurante no está en la base, se comunica que falta ese dato
    en vez de inventarlo.
 
 ## 2. Estados y transición esperada
@@ -61,7 +65,7 @@ Evitar:
 | `MENU_SENT` | Valor legado de una versión anterior | Puede existir pedido en curso | Se trata como `TAKING_ORDER` |
 | `TAKING_ORDER` | Se están agregando productos | `order_draft.items`, `order_draft.notes` | Seguir agregando o mostrar resumen |
 | `CONFIRMING` | El pedido tiene resumen mostrado | Pedido resuelto del menú fresco | Confirmar, editar o cancelar |
-| `ORDER_PLACED` | Pedido recién creado | Ningún borrador | Agradecer o iniciar otro flujo |
+| `ORDER_PLACED` | Pedido creado y en seguimiento | Último pedido en `pending`/`processing` | Consultar estado, editar si está pendiente, iniciar otro flujo o esperar cierre |
 | `RESERVATION_DATE` | Falta fecha y hora | Campos de reserva ya capturados | Capturar fecha válida |
 | `RESERVATION_PARTY` | Falta cantidad de personas | Fecha válida | Capturar de 1 a 20 personas |
 | `RESERVATION_NAME` | Falta nombre | Fecha y personas | Capturar nombre válido |
@@ -411,17 +415,23 @@ Pasar a `TAKING_ORDER` o reiniciar a `INITIAL` según el contexto persistido.
 
 ### 7.2 Agradecimiento
 
-Responder sin volver a mandar el menú:
+Si el último pedido sigue en `pending` o `processing`, el agradecimiento no
+cierra el seguimiento. Responder con calidez y conservar `ORDER_PLACED`:
 
-> ¡Con mucho gusto! 😊 Si querés hacer otro pedido o reservar una mesa,
-> escribime y seguimos.
+> ¡Con mucho gusto! 😊 Tu pedido sigue en seguimiento. Si necesitás agregar
+> algo o saber cómo va, escribime por acá.
+
+Si el pedido ya está `completed` o `cancelled`, sí se puede volver a
+`INITIAL` y ofrecer un pedido nuevo.
 
 ### 7.3 Nuevo pedido inmediato
 
 Mensaje: `quiero otro pedido: 2 cafés`.
 
-No responder solo “¿deseas hacer un nuevo pedido?” y perder el texto. Reprocesar
-desde `INITIAL`, detectar el pedido y mostrar el nuevo resumen.
+No responder solo “¿deseas hacer un nuevo pedido?” y perder el texto. La frase
+`otro pedido`, `pedido nuevo` o `hacer otro pedido` tiene prioridad: reprocesar
+desde `INITIAL`, detectar el pedido y mostrar el nuevo resumen. No mezclarlo
+automáticamente con la orden anterior.
 
 ### 7.4 Nueva reserva o menú inmediato
 
@@ -429,6 +439,114 @@ Mensajes: `quiero reservar`, `ver menú`.
 
 Reprocesar desde `INITIAL`, conservando el nuevo mensaje; no exigir que el
 cliente lo repita.
+
+### 7.5 Consulta de estado del pedido
+
+Mensajes equivalentes:
+
+- `¿cómo va mi pedido?`
+- `¿en qué va mi orden?`
+- `¿ya está listo?`
+- `decime el estado de mi pedido`
+- `¿cuándo llega?`
+
+Consultar siempre el último pedido persistido del mismo tenant y teléfono; no
+confiar solamente en `conversation.state`. Responder según el estado actual:
+
+| Estado | Respuesta esperada | ¿Se puede editar? |
+|---|---|---|
+| `pending` | “Tu pedido sigue pendiente; el equipo lo está revisando.” | Sí |
+| `processing` | “Tu pedido ya está en preparación.” | No |
+| `completed` | “Tu pedido ya está listo/completado.” | No, se ofrece otro pedido |
+| `cancelled` | “Tu pedido aparece como cancelado.” | No, se ofrece otro pedido |
+
+Mientras el estado sea `pending` o `processing`, conservar el seguimiento en
+`ORDER_PLACED`. Si ya no existe un pedido confirmado, explicar que todavía se
+está armando o que no hay una orden reciente; nunca inventar un estado.
+
+### 7.6 Agregar productos después de confirmar
+
+Mensajes:
+
+- `quiero agregar una coca`
+- `sumale 2 horchatas`
+- `poneme una orden de papas`
+- `una horchata` (si el cliente vuelve al seguimiento y no dice “otro pedido”)
+
+Flujo controlado:
+
+1. Cargar el último pedido fresco.
+2. Si está `pending`, extraer productos y cantidades contra el menú vigente.
+3. Sumar la cantidad a un producto existente cuando el verbo sea “agregar”;
+   usar la cantidad indicada como reemplazo si el cliente dice “cambiar a 3”
+   o “dejar en 3”.
+4. Recalcular el total y mostrar el resumen completo actualizado.
+5. Guardar solo mediante `UPDATE_ORDER`, con una condición SQL que exige
+   `status = 'pending'`.
+6. Responder que el equipo verá el cambio y mantener `ORDER_PLACED`.
+
+Si el producto no existe o dejó de estar disponible, no modificar nada y
+mostrar una alternativa del menú. Si el mensaje no trae producto (“quiero
+agregar algo más”), pedir el detalle sin llamar al cambio de base de datos.
+
+### 7.7 Quitar o cambiar productos
+
+Mensajes:
+
+- `quita la coca`
+- `elimina las papas`
+- `cambia la hamburguesa a 3`
+- `mejor dejá 2 hamburguesas`
+
+Resolver el nombre contra el pedido actual y el menú fresco. Al quitar, borrar
+solo ese producto; al cambiar, reemplazar la cantidad. No permitir que el
+pedido quede vacío: si el cliente intenta quitar todo, explicar que debe dejar
+al menos un producto o iniciar un pedido nuevo.
+
+### 7.8 Notas y comentarios del pedido
+
+Mensajes:
+
+- `que la horchata sea de morro`
+- `dejá una nota: sin cebolla`
+- `comentario: la salsa aparte`
+- `agregá una horchata de morro`
+
+No tratar una indicación natural como `que la horchata sea de morro` como un
+producto llamado “horchata de morro”. Conservar los productos actuales y
+agregar la indicación a `orders.notes`; si también hay un producto nuevo,
+guardar ambos cambios en la misma actualización. Las notas se limitan a 300
+caracteres y se concatenan con las notas existentes para no perder contexto.
+
+### 7.9 Pedido en preparación: bloqueo de cambios
+
+Antes de extraer productos o notas, verificar el estado. Si es `processing`, no
+ejecutar IA, no crear `UPDATE_ORDER` y responder:
+
+> Te entiendo 😊 El pedido ya está en preparación, por eso ya no puedo agregar,
+> quitar ni cambiar productos o notas. Cuando terminemos, con gusto armamos otro.
+
+La verificación se repite en el servicio y en la sentencia `UPDATE`, para cubrir
+la carrera en la que el equipo cambia de `pending` a `processing` mientras el
+cliente escribe.
+
+### 7.10 Cierre del seguimiento
+
+`ORDER_PLACED` permanece activo mientras el último pedido esté `pending` o
+`processing`. Cuando el panel lo marca como `completed` o `cancelled`, el
+backend limpia el seguimiento y pasa la conversación a `INITIAL`, sin borrar
+una reserva o pedido nuevo que ya haya comenzado.
+
+### 7.11 Escenarios combinados
+
+| Mensaje durante seguimiento | Resultado |
+|---|---|
+| `¿cómo va y agregá una coca?` | Resolver primero el cambio si está `pending`; si está `processing`, informar el bloqueo y el estado. |
+| `quiero ver el menú` | Mostrar menú sin perder `ORDER_PLACED` ni el pedido. |
+| `quiero reservar` | Abrir reserva nueva sin mezclarla con la orden anterior. |
+| `hablar con una persona` | Avisar al equipo sin borrar el seguimiento. |
+| `gracias` | Mantener seguimiento si la orden sigue abierta. |
+| `otro pedido: 2 cafés` | Crear un flujo nuevo y no sumar a la orden anterior. |
 
 ## 8. Reserva: `RESERVATION_DATE`
 
@@ -603,21 +721,29 @@ Repetir la pregunta con ejemplos, sin tocar ningún draft:
 
 ### 14.1 Primer aviso
 
-Después de dos minutos en un flujo activo:
+Después de dos minutos en un flujo activo o con un pedido `pending`/`processing`:
 
 > ¿Seguís por ahí? 😊 Si necesitás más tiempo no hay problema; cuando quieras,
 > continuamos desde donde quedamos.
 
-No enviar este aviso en `INITIAL`, `ORDER_PLACED` o `RESERVATION_PLACED`.
+No enviar este aviso en `INITIAL` ni en `RESERVATION_PLACED`. En
+`ORDER_PLACED`, enviarlo solo si el último pedido todavía está `pending` o
+`processing`.
 
 ### 14.2 Cierre automático
 
-Cinco minutos después del aviso, si no hay respuesta:
+Cinco minutos después del aviso, si no hay respuesta y el flujo es un borrador
+(`TAKING_ORDER`, `CONFIRMING` o una reserva incompleta):
 
 - volver a `INITIAL`;
 - limpiar `order_draft`, `reservation_draft` y `pending_switch`;
 - no crear nada;
 - permitir que el próximo mensaje empiece un flujo nuevo.
+
+Un `ORDER_PLACED` abierto no se auto-cierra por inactividad: se conserva para
+que el cliente pueda preguntar por su estado o dejar un cambio cuando vuelva.
+El seguimiento se cierra únicamente cuando el panel marca el pedido como
+`completed` o `cancelled`.
 
 ### 14.3 Respuesta después del cierre
 

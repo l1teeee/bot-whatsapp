@@ -5,13 +5,22 @@ import { getMenuItemsByIds } from '../menu/menu.service';
 import {
   insertOrder,
   findOrderById,
+  findLatestOrderByPhoneNumber,
   findOrderLogsByOrderId,
   findOrders,
   updateOrderStatusById,
+  updateOrderContentIfPending,
   insertOrderLog,
   updateOrderPosition,
   deleteOrder,
 } from './orders.repository';
+
+export type PendingOrderUpdateResult =
+  | { kind: 'updated'; order: Order }
+  | { kind: 'blocked'; order: Order }
+  | { kind: 'unavailable'; order: Order; itemNames: string[] }
+  | { kind: 'not_found' }
+  | { kind: 'failed'; order: Order };
 
 export function reorderIds(ids: number[], movingId: number, targetIndex: number): number[] {
   const result = [...ids];
@@ -70,6 +79,72 @@ export async function createOrder(tenantId: number, input: CreateOrderFromDraftI
 
 export async function listOrders(tenantId: number, query: ListOrdersQuery): Promise<{ orders: Order[]; total: number }> {
   return findOrders(tenantId, query);
+}
+
+export async function getLatestOrderByPhoneNumber(tenantId: number, phoneNumber: string): Promise<Order | null> {
+  return findLatestOrderByPhoneNumber(tenantId, phoneNumber);
+}
+
+export async function updatePendingOrder(
+  tenantId: number,
+  orderId: number,
+  items: OrderItem[],
+  notes: string | null,
+): Promise<PendingOrderUpdateResult> {
+  const currentOrder = await findOrderById(tenantId, orderId);
+  if (!currentOrder) return { kind: 'not_found' };
+  if (currentOrder.status !== 'pending') return { kind: 'blocked', order: currentOrder };
+  if (items.length === 0) return { kind: 'failed', order: currentOrder };
+
+  if (items.some((item) => item.quantity < 1 || item.quantity > 20)) {
+    return { kind: 'failed', order: currentOrder };
+  }
+
+  const existingItemIds = new Set(currentOrder.items.map((item) => item.menu_item_id));
+  const newItemIds = items
+    .map((item) => item.menu_item_id)
+    .filter((itemId) => !existingItemIds.has(itemId));
+  const freshMenuItems = await getMenuItemsByIds(tenantId, newItemIds);
+  const freshById = new Map(freshMenuItems.map((item) => [item.id, item]));
+  const unavailableNames: string[] = [];
+  const resolvedItems: OrderItem[] = [];
+
+  for (const item of items) {
+    const previous = currentOrder.items.find((currentItem) => currentItem.menu_item_id === item.menu_item_id);
+    if (previous) {
+      resolvedItems.push({ ...previous, quantity: item.quantity });
+      continue;
+    }
+
+    const fresh = freshById.get(item.menu_item_id);
+    if (!fresh || !fresh.available) {
+      unavailableNames.push(item.name);
+      continue;
+    }
+
+    resolvedItems.push({
+      menu_item_id: fresh.id,
+      name: fresh.name,
+      quantity: item.quantity,
+      unit_price: fresh.price,
+    });
+  }
+
+  if (unavailableNames.length > 0) {
+    return { kind: 'unavailable', order: currentOrder, itemNames: unavailableNames };
+  }
+
+  const total = resolvedItems.reduce((sum, item) => sum + item.quantity * item.unit_price, 0);
+  const updatedOrder = await updateOrderContentIfPending(tenantId, orderId, resolvedItems, total, notes);
+  if (!updatedOrder) {
+    const latest = await findOrderById(tenantId, orderId);
+    return latest && latest.status !== 'pending'
+      ? { kind: 'blocked', order: latest }
+      : { kind: 'failed', order: latest ?? currentOrder };
+  }
+
+  await insertOrderLog(tenantId, orderId, 'updated', 'Pedido modificado desde WhatsApp');
+  return { kind: 'updated', order: updatedOrder };
 }
 
 export async function getOrderWithLogs(tenantId: number, id: number): Promise<OrderWithLogs | null> {

@@ -2,12 +2,19 @@ import { resolveOrderDraft } from '../../shared/utils/order-parser';
 import { normalizePhoneNumber } from '../../shared/utils/phone-validator';
 import { upsertUser } from '../users/users.repository';
 import { getAvailableMenuItems } from '../menu/menu.service';
-import { createOrder } from '../orders/orders.service';
+import { createOrder, getLatestOrderByPhoneNumber, updatePendingOrder, type PendingOrderUpdateResult } from '../orders/orders.service';
+import type { Order } from '../orders/orders.types';
 import { createReservation } from '../reservations/reservations.service';
 import { sendTextMessage, sendListMessage } from '../whatsapp/whatsapp.client';
 import type { Tenant } from '../tenants/tenants.types';
 import { findConversationByPhoneNumber, upsertConversation } from './conversations.repository';
-import { ORDER_ID_PLACEHOLDER, RESERVATION_ID_PLACEHOLDER, processMessage } from './state-machine';
+import {
+  ORDER_ID_PLACEHOLDER,
+  RESERVATION_ID_PLACEHOLDER,
+  orderModificationBlockedMessage,
+  orderUpdateUnavailableMessage,
+  processMessage,
+} from './state-machine';
 import { ConversationState, type Conversation, type ConversationContext, type SideEffect } from './conversations.types';
 
 // Meta puede entregar varios mensajes seguidos antes de que termine el turno
@@ -37,10 +44,16 @@ type MenuSideEffect = Extract<SideEffect, { type: 'SEND_MENU' }>;
 async function runSideEffects(
   tenant: Tenant,
   sideEffects: SideEffect[],
-): Promise<{ orderId: number | null; reservationId: number | null; menuEffects: MenuSideEffect[] }> {
+): Promise<{
+  orderId: number | null;
+  reservationId: number | null;
+  menuEffects: MenuSideEffect[];
+  orderUpdate: PendingOrderUpdateResult | null;
+}> {
   let createdOrderId: number | null = null;
   let createdReservationId: number | null = null;
   const menuEffects: MenuSideEffect[] = [];
+  let orderUpdate: PendingOrderUpdateResult | null = null;
 
   for (const sideEffect of sideEffects) {
     switch (sideEffect.type) {
@@ -75,6 +88,10 @@ async function runSideEffects(
         createdOrderId = order.id;
         break;
       }
+      case 'UPDATE_ORDER': {
+        orderUpdate = await updatePendingOrder(tenant.id, sideEffect.orderId, sideEffect.items, sideEffect.notes);
+        break;
+      }
       case 'CREATE_RESERVATION': {
         const reservation = await createReservation(tenant.id, {
           phone_number: sideEffect.phoneNumber,
@@ -104,7 +121,7 @@ async function runSideEffects(
     }
   }
 
-  return { orderId: createdOrderId, reservationId: createdReservationId, menuEffects };
+  return { orderId: createdOrderId, reservationId: createdReservationId, menuEffects, orderUpdate };
 }
 
 async function sendMenuEffects(tenant: Tenant, menuEffects: MenuSideEffect[]): Promise<void> {
@@ -160,10 +177,16 @@ async function processIncomingMessageNow(
   const now = new Date();
   let menuItems: Awaited<ReturnType<typeof getAvailableMenuItems>>;
   let conversation: Conversation;
+  let latestOrder: Order | null;
   try {
-    menuItems = await getAvailableMenuItems(tenant.id);
-    const existingConversation = await findConversationByPhoneNumber(tenant.id, normalizedPhoneNumber);
+    const [loadedMenuItems, existingConversation, loadedLatestOrder] = await Promise.all([
+      getAvailableMenuItems(tenant.id),
+      findConversationByPhoneNumber(tenant.id, normalizedPhoneNumber),
+      getLatestOrderByPhoneNumber(tenant.id, normalizedPhoneNumber),
+    ]);
+    menuItems = loadedMenuItems;
     conversation = existingConversation ?? buildFallbackConversation(tenant.id, normalizedPhoneNumber);
+    latestOrder = loadedLatestOrder;
   } catch (error) {
     console.error('Incoming WhatsApp preflight failed:', error instanceof Error ? error.message : error);
     if (tenant.whatsapp_phone_number_id && tenant.whatsapp_access_token) {
@@ -195,6 +218,7 @@ async function processIncomingMessageNow(
     restaurantName: tenant.name,
     menuLink: tenant.menu_link,
     tenantTimeZone: tenant.timezone,
+    latestOrder,
     staffNotificationAvailable: Boolean(tenant.notification_phone_number && tenant.whatsapp_phone_number_id && tenant.whatsapp_access_token),
     now,
   };
@@ -208,11 +232,17 @@ async function processIncomingMessageNow(
       orderId: createdOrderId,
       reservationId: createdReservationId,
       menuEffects,
+      orderUpdate,
     } = await runSideEffects(tenant, result.sideEffects);
+
+    const persistedState =
+      latestOrder && (latestOrder.status === 'pending' || latestOrder.status === 'processing') && result.newState === ConversationState.INITIAL
+        ? ConversationState.ORDER_PLACED
+        : result.newState;
 
     await upsertConversation(tenant.id, {
       phone_number: normalizedPhoneNumber,
-      state: result.newState,
+      state: persistedState,
       last_message: effectiveMessageContent,
       reservation_draft: result.reservationDraft,
       order_draft: result.orderDraft,
@@ -225,6 +255,18 @@ async function processIncomingMessageNow(
     }
     if (createdReservationId) {
       responseMessage = responseMessage.replace(RESERVATION_ID_PLACEHOLDER, `#${createdReservationId}`);
+    }
+
+    if (orderUpdate && orderUpdate.kind !== 'updated') {
+      if (orderUpdate.kind === 'blocked') {
+        responseMessage = orderModificationBlockedMessage(orderUpdate.order);
+      } else if (orderUpdate.kind === 'unavailable') {
+        responseMessage = orderUpdateUnavailableMessage(orderUpdate.itemNames);
+      } else if (orderUpdate.kind === 'not_found') {
+        responseMessage = 'No pude encontrar ese pedido para actualizarlo 😕 No quiero confirmar un cambio a medias. Si querés, escribime de nuevo y lo revisamos juntos.';
+      } else {
+        responseMessage = 'No pude guardar ese cambio todavía 😕 Tu pedido no se modificó. Probá de nuevo en un momento y lo revisamos juntos.';
+      }
     }
 
     if (tenant.whatsapp_phone_number_id && tenant.whatsapp_access_token) {

@@ -159,12 +159,19 @@ El plan operativo exhaustivo de escenarios, respuestas y controles esta en [`doc
 | 1 MENU_SENT | Valor viejo del enum, ya no se transiciona aca desde INITIAL. Solo existe para que una conversacion que haya quedado en este estado antes de un deploy se recupere con gracia (se trata igual que TAKING_ORDER) |
 | 2 TAKING_ORDER | IA extrae items del texto libre contra el menu real; sin IA, cae al parser por regex; menu, FAQ y smalltalk se responden sin borrar el pedido en curso |
 | 3 CONFIRMING | Confirmaciones humanas ("si", "dale", "perfecto", etc.) deterministicos (gratis); edicion libre via IA; menu/FAQ conserva el resumen; antes de crear la orden se re-valida contra el menu vigente |
-| 4 ORDER_PLACED | Un agradecimiento cierra el turno; cualquier pedido, reserva o menu nuevo se reprocesa desde 0 para no perder el mensaje |
+| 4 ORDER_PLACED | Consulta el último pedido; permite cambios y notas solo en `pending`, informa estado, mantiene el seguimiento en `processing` y termina al marcar `completed`/`cancelled` |
 | 5-8 RESERVATION_DATE / PARTY / NAME / CONFIRM | IA extrae todos los campos que pueda de un solo mensaje (fecha, personas, nombre, pedidos especiales), pregunta solo lo que falte, permite menu/FAQ sin borrar el borrador y valida fecha futura dentro de 90 dias; sin IA cae al parser determinista |
 | 9 RESERVATION_PLACED | Un agradecimiento cierra el turno; cualquier pedido, reserva o menu nuevo se reprocesa desde 0 |
 | 10 SWITCH_CONFIRM | Conserva el flujo actual cuando el cliente pide un flujo distinto; "seguir" retoma el campo pendiente y "cambiar" reprocesa el mensaje original |
 
 El pedido y la reserva en curso se persisten como JSONB en `conversations.order_draft`/`conversations.reservation_draft` (no se re-parsea texto crudo). Ninguno de los dos cachea precio/nombre: se resuelven contra `menuItems` fresco de ese turno en `resolveOrderDraft` (`order-parser.ts`), asi un cambio de precio o disponibilidad a mitad de conversacion se detecta en vez de arrastrarse en silencio.
+
+Después de crear un pedido, el bot consulta el último registro por tenant y
+teléfono en cada mensaje. `¿Cómo va mi pedido?` responde el estado actual;
+`agregar`, `quitar`, `cambiar` y las notas se guardan únicamente si la orden
+continúa `pending`. El servicio y la base repiten la condición de estado para
+evitar que una carrera con el panel modifique una orden que ya está en
+`processing`.
 
 ### IA (OpenAI) y guardrails
 

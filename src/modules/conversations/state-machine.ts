@@ -3,8 +3,10 @@ import { parseReservationDateTime, formatReservationDateTime } from '../../share
 import { extractReservationInfo } from '../integrations/openai/reservation-extractor';
 import { extractOrderInfo } from '../integrations/openai/order-extractor';
 import { routeConversationIntent } from '../integrations/openai/intent-router';
+import type { OrderExtraction } from '../integrations/openai/openai.types';
 import { ConversationState, type ConversationContext, type OrderDraft, type PendingSwitch, type ReservationDraft, type StateMachineResult } from './conversations.types';
 import type { MenuItem } from '../menu/menu.types';
+import type { Order, OrderItem } from '../orders/orders.types';
 
 export const ORDER_ID_PLACEHOLDER = '{{ORDER_ID}}';
 export const RESERVATION_ID_PLACEHOLDER = '{{RESERVATION_ID}}';
@@ -34,6 +36,10 @@ const HUMAN_HANDOFF_REGEX =
 const MENU_REQUEST_REGEX = /\b(menu|carta|precios|opciones|productos|platillos|que venden|que tienen)\b/i;
 const FAQ_REQUEST_REGEX = /\b(horario|hora|abren|cierran|direccion|ubicacion|donde estan|como llego|pago|tarjeta|efectivo|delivery|domicilio|envio|estacionamiento|parqueo|wifi|telefono|contacto|politica)\b/i;
 const THANKS_REGEX = /\b(gracias|muchas gracias|te agradezco|agradecido|genial|perfecto)\b/i;
+const ORDER_STATUS_REQUEST_REGEX = /\b(como va|como sigue|en que va|estado de|status de|donde va|cuando llega|ya esta listo|esta listo)\b/i;
+const ORDER_UPDATE_VERB_REGEX = /\b(agrega(?:r|le|me)?|anade(?:r|le|me)?|anadir(?:le|me)?|suma(?:r|le|me)?|pon(?:er|me|le)?|deja(?:r|le|me)?|quita(?:r|rle|me)?|elimina(?:r|rle)?|borra(?:r|rle)?|cambia(?:r|le)?|modifica(?:r|rme)?|corrige|ajusta|edita|actualiza|reemplaza)\b/i;
+const ORDER_NOTE_REGEX = /\b(nota|comentario|aclaracion|sin|extra|para llevar|de morro)\b|^\s*(?:quiero\s+)?que\s+(?:la|el|las|los)\b/i;
+const NEW_ORDER_REGEX = /\b(otro|otra|nuevo|nueva)\s+(pedido|orden)|\b(hacer|crear|iniciar)\s+(?:un\s+)?(?:nuevo\s+)?pedido\b/i;
 
 // Saludo fijo, no generado por IA: mismo motivo que el resto del primer
 // contacto, cero costo y cero superficie de manipulacion. El nombre viene
@@ -126,6 +132,79 @@ function buildOrderSummary(items: ParsedItem[]): string {
   const lines = items.map((entry) => `- ${entry.quantity}x ${entry.menuItem.name}`);
   const total = items.reduce((sum, entry) => sum + entry.quantity * entry.menuItem.price, 0);
   return `${lines.join('\n')}\n\nTotal: $${total.toFixed(2)}`;
+}
+
+function buildOrderItemSummary(items: OrderItem[]): string {
+  const lines = items.map((entry) => `- ${entry.quantity}x ${entry.name}`);
+  return `${lines.join('\n')}\n\nTotal: $${items.reduce((sum, entry) => sum + entry.quantity * entry.unit_price, 0).toFixed(2)}`;
+}
+
+function isTrackableOrder(order: Order | null | undefined): order is Order {
+  return order?.status === 'pending' || order?.status === 'processing';
+}
+
+function orderTrackingState(currentState: ConversationState, order: Order | null): ConversationState {
+  if (!isTrackableOrder(order)) {
+    return currentState === ConversationState.ORDER_PLACED ? ConversationState.INITIAL : currentState;
+  }
+
+  if (
+    currentState === ConversationState.INITIAL
+    || currentState === ConversationState.ORDER_PLACED
+    || currentState === ConversationState.RESERVATION_PLACED
+  ) {
+    return ConversationState.ORDER_PLACED;
+  }
+
+  return currentState;
+}
+
+export function orderStatusMessage(order: Order): string {
+  switch (order.status) {
+    case 'pending':
+      return `¡Claro! Revisé tu pedido #${order.id} 😊 Sigue pendiente: el equipo lo está revisando y todavía puedo ayudarte a agregar, quitar o ajustar algo.`;
+    case 'processing':
+      return `¡Ya revisé tu pedido #${order.id}! 🍽️ Está en preparación. El equipo ya comenzó a trabajarlo, así que en este punto ya no puedo cambiar productos ni notas.`;
+    case 'completed':
+      return `¡Buenas noticias! 🎉 Tu pedido #${order.id} ya está listo/completado. Si querés, podemos armar otro pedido nuevo cuando gustés.`;
+    case 'cancelled':
+      return `Tu pedido #${order.id} aparece como cancelado. Si fue un error, escribime y con gusto armamos un pedido nuevo.`;
+  }
+}
+
+export function orderModificationBlockedMessage(order: Order): string {
+  if (order.status === 'processing') {
+    return `Te entiendo 😊 El pedido #${order.id} ya está en preparación, por eso ya no puedo agregar, quitar ni cambiar productos o notas. Cuando terminemos, con gusto armamos otro pedido.`;
+  }
+
+  if (order.status === 'completed') {
+    return `El pedido #${order.id} ya fue completado, así que no puedo modificarlo. Si querés algo más, hacemos un pedido nuevo 😊`;
+  }
+
+  if (order.status === 'cancelled') {
+    return `El pedido #${order.id} ya está cancelado y no puedo modificarlo. Si querés, empezamos un pedido nuevo 😊`;
+  }
+
+  return `Tu pedido #${order.id} sigue pendiente y debería poder actualizarse. Probá de nuevo en un momento y lo revisamos juntos 😊`;
+}
+
+export function orderUpdateUnavailableMessage(itemNames: string[]): string {
+  const names = itemNames.join(', ');
+  return `Uy, por ahora no pude agregar ${names} porque ya no está${itemNames.length === 1 ? '' : 'n'} disponible${itemNames.length === 1 ? '' : 's'}. Tu pedido sigue igual 😊 Si querés, elegimos otra opción del menú.`;
+}
+
+function orderDraftFromOrder(order: Order): OrderDraft {
+  return {
+    items: order.items.map((item) => ({ menu_item_id: item.menu_item_id, quantity: item.quantity })),
+    notes: order.notes ?? undefined,
+  };
+}
+
+function appendOrderNote(currentNote: string | undefined, newNote: string | null | undefined): string | undefined {
+  const trimmed = newNote?.trim();
+  if (!trimmed) return currentNote;
+  const combined = currentNote ? `${currentNote}; ${trimmed}` : trimmed;
+  return combined.slice(0, 300);
 }
 
 function exitToInitial(): StateMachineResult {
@@ -456,6 +535,251 @@ function answerOtherIntent(
   return preserveConversation(currentState, context, friendlySmalltalk(context, true));
 }
 
+function isOrderStatusQuestion(message: string): boolean {
+  const normalized = normalizeForMatching(message);
+  return ORDER_STATUS_REQUEST_REGEX.test(normalized) && /\b(pedido|orden)\b/.test(normalized);
+}
+
+function stripOrderUpdatePrefix(message: string): string {
+  return stripGreetingPrefix(message)
+    .replace(
+      /^(?:(?:yo|pues)\s+)?(?:quiero\s+)?(?:agregar|agregale|agregame|anadir|añadir|suma|sumale|sumame|poner|poneme|ponle|dejar|dejale|dejame|quitar|quita|eliminar|elimina|borrar|borra|cambiar|cambia|modificar|modifica|corregir|corrige|ajustar|ajusta|reemplazar|reemplaza)\b\s*/i,
+      '',
+    )
+    .replace(/^(?:algo|una cosa)\s+mas\b[\s,:-]*/i, '')
+    .trim();
+}
+
+function isOrderModificationRequest(message: string, menuItems: MenuItem[]): boolean {
+  const normalized = normalizeForMatching(message);
+  if (NEW_ORDER_REGEX.test(normalized)) return false;
+  if (ORDER_UPDATE_VERB_REGEX.test(normalized) || ORDER_NOTE_REGEX.test(normalized)) return true;
+
+  // En el seguimiento de un pedido, una frase corta como "una horchata" o
+  // "2 cocas" se entiende naturalmente como un agregado. La excepcion de
+  // arriba evita convertir "quiero hacer otro pedido" en una modificacion.
+  return parseOrderText(stripOrderUpdatePrefix(message), menuItems) !== null;
+}
+
+function parseInlineQuantity(value: string | undefined): number {
+  if (!value) return 1;
+  const normalized = normalizeForMatching(value);
+  const numeric = Number(normalized);
+  if (Number.isInteger(numeric) && numeric >= 1) return Math.min(20, numeric);
+  return Math.min(20, SPANISH_NUMBER_WORDS[normalized] ?? 1);
+}
+
+function quantityNearMenuItem(message: string, itemName: string): number {
+  const normalized = normalizeForMatching(message);
+  const normalizedName = normalizeForMatching(itemName);
+  const itemIndex = normalized.indexOf(normalizedName);
+  if (itemIndex < 0) return 1;
+
+  const numberWords = Object.keys(SPANISH_NUMBER_WORDS).join('|');
+  const before = normalized.slice(0, itemIndex);
+  const after = normalized.slice(itemIndex + normalizedName.length);
+  const beforeMatch = before.match(new RegExp(`(?:^|\\s)(\\d{1,2}|${numberWords})\\s*x?\\s*$`));
+  const afterMatch = after.match(new RegExp(`^\\s*(?:a|por|x|sean?|queden?)\\s*(\\d{1,2}|${numberWords})\\b`));
+
+  return parseInlineQuantity(afterMatch?.[1] ?? beforeMatch?.[1]);
+}
+
+function findMentionedOrderItemIds(message: string, order: Order, menuItems: MenuItem[]): number[] {
+  const normalized = normalizeForMatching(message);
+  const namesById = new Map<number, string>();
+
+  for (const item of order.items) namesById.set(item.menu_item_id, item.name);
+  for (const item of menuItems) namesById.set(item.id, item.name);
+
+  return Array.from(namesById.entries())
+    .filter(([, name]) => {
+      const normalizedName = normalizeForMatching(name);
+      return normalizedName.length >= 3 && normalized.includes(normalizedName);
+    })
+    .map(([id]) => id);
+}
+
+function resolveExistingOrderItemId(
+  hint: { menu_item_id: number | null; name_hint: string },
+  order: Order,
+  menuItems: MenuItem[],
+): number | null {
+  if (hint.menu_item_id !== null && order.items.some((item) => item.menu_item_id === hint.menu_item_id)) {
+    return hint.menu_item_id;
+  }
+
+  const freshId = resolveHintedItemId(hint, menuItems);
+  if (freshId !== null) return freshId;
+
+  const normalizedHint = normalizeForMatching(hint.name_hint);
+  const oldItem = order.items.find((item) => {
+    const normalizedName = normalizeForMatching(item.name);
+    return normalizedName.includes(normalizedHint) || normalizedHint.includes(normalizedName);
+  });
+  return oldItem?.menu_item_id ?? null;
+}
+
+function cleanOrderNote(message: string): string {
+  return message
+    .trim()
+    .replace(/^(?:quiero\s+)?(?:dejar|dejame|anotar|anota)\s+(?:una\s+)?(?:nota|comentario)\s*[:,-]?\s*/i, '')
+    .slice(0, 300);
+}
+
+function fallbackPendingOrderUpdate(
+  message: string,
+  order: Order,
+  menuItems: MenuItem[],
+): { draft: OrderDraft; changed: boolean } {
+  const currentDraft = orderDraftFromOrder(order);
+  const normalized = normalizeForMatching(message);
+  const noteOnly = /^(?:quiero\s+)?(?:que\s+(?:la|el|las|los)|nota|comentario|aclaracion|dejar\s+(?:una\s+)?(?:nota|comentario)|dejame\s+(?:una\s+)?(?:nota|comentario)|anotar)\b/.test(normalized);
+  const removeIntent = /\b(quita|quitar|elimina|eliminar|borra|borrar)\b/.test(normalized);
+  const replaceIntent = /\b(cambia|cambiar|modifica|modificar|corrige|corregir|ajusta|ajustar|edita|editar|actualiza|actualizar|deja|dejar|reemplaza|reemplazar)\b/.test(normalized);
+  const parsedItems = noteOnly ? null : parseOrderText(stripOrderUpdatePrefix(message), menuItems);
+  const mentionedIds = findMentionedOrderItemIds(message, order, menuItems);
+  const candidates = new Map<number, number>();
+
+  for (const parsed of parsedItems ?? []) {
+    candidates.set(parsed.menuItem.id, parsed.quantity);
+  }
+
+  for (const id of noteOnly ? [] : mentionedIds) {
+    if (candidates.has(id)) continue;
+    const item = menuItems.find((entry) => entry.id === id) ?? order.items.find((entry) => entry.menu_item_id === id);
+    if (item) candidates.set(id, quantityNearMenuItem(message, item.name));
+  }
+
+  let items = [...currentDraft.items];
+
+  if (removeIntent) {
+    items = items.filter((item) => !mentionedIds.includes(item.menu_item_id));
+  } else {
+    for (const [menuItemId, quantity] of candidates) {
+      const existingIndex = items.findIndex((item) => item.menu_item_id === menuItemId);
+      if (existingIndex >= 0) {
+        items[existingIndex] = {
+          menu_item_id: menuItemId,
+          quantity: replaceIntent ? quantity : Math.min(20, items[existingIndex]!.quantity + quantity),
+        };
+      } else {
+        items.push({ menu_item_id: menuItemId, quantity });
+      }
+    }
+  }
+
+  const containsNote = noteOnly || /\b(nota|comentario|aclaracion|sin|extra|para llevar|de morro)\b/.test(normalized);
+  const notes = containsNote ? appendOrderNote(currentDraft.notes, cleanOrderNote(message)) : currentDraft.notes;
+  const changed = JSON.stringify(items) !== JSON.stringify(currentDraft.items) || notes !== currentDraft.notes;
+
+  return { draft: { items, notes }, changed };
+}
+
+function mergeExistingOrderExtraction(
+  message: string,
+  extraction: OrderExtraction,
+  order: Order,
+  menuItems: MenuItem[],
+): OrderDraft {
+  const currentDraft = orderDraftFromOrder(order);
+  let items = extraction.clear_all ? [] : [...currentDraft.items];
+  const normalized = normalizeForMatching(message);
+  const replaceIntent = /\b(cambia|cambiar|modifica|modificar|corrige|corregir|ajusta|ajustar|edita|editar|actualiza|actualizar|deja|dejar|reemplaza|reemplazar)\b/.test(normalized);
+
+  for (const removal of extraction.remove_items) {
+    const resolvedId = resolveExistingOrderItemId(removal, order, menuItems);
+    if (resolvedId !== null) items = items.filter((item) => item.menu_item_id !== resolvedId);
+  }
+
+  for (const addition of extraction.add_or_update_items) {
+    const resolvedId = resolveExistingOrderItemId(addition, order, menuItems);
+    if (resolvedId === null) continue;
+    const quantity = Math.min(20, Math.max(1, addition.quantity));
+    const existingIndex = items.findIndex((item) => item.menu_item_id === resolvedId);
+    if (existingIndex >= 0) {
+      items[existingIndex] = {
+        menu_item_id: resolvedId,
+        quantity: replaceIntent ? quantity : Math.min(20, items[existingIndex]!.quantity + quantity),
+      };
+    } else {
+      items.push({ menu_item_id: resolvedId, quantity });
+    }
+  }
+
+  return {
+    items,
+    notes: extraction.clear_all ? extraction.notes ?? undefined : appendOrderNote(currentDraft.notes, extraction.notes),
+  };
+}
+
+function orderDraftChanged(first: OrderDraft, second: OrderDraft): boolean {
+  return JSON.stringify(first.items) !== JSON.stringify(second.items) || first.notes !== second.notes;
+}
+
+function materializeExistingOrderItems(
+  order: Order,
+  draft: OrderDraft,
+  menuItems: MenuItem[],
+): { items: OrderItem[]; unavailableNames: string[] } {
+  const existingById = new Map(order.items.map((item) => [item.menu_item_id, item]));
+  const freshById = new Map(menuItems.map((item) => [item.id, item]));
+  const items: OrderItem[] = [];
+  const unavailableNames: string[] = [];
+
+  for (const draftItem of draft.items) {
+    const previous = existingById.get(draftItem.menu_item_id);
+    if (previous) {
+      items.push({ ...previous, quantity: Math.min(20, Math.max(1, draftItem.quantity)) });
+      continue;
+    }
+
+    const fresh = freshById.get(draftItem.menu_item_id);
+    if (!fresh || !fresh.available) {
+      unavailableNames.push(fresh?.name ?? `el producto #${draftItem.menu_item_id}`);
+      continue;
+    }
+
+    items.push({
+      menu_item_id: fresh.id,
+      name: fresh.name,
+      quantity: Math.min(20, Math.max(1, draftItem.quantity)),
+      unit_price: fresh.price,
+    });
+  }
+
+  return { items, unavailableNames };
+}
+
+function buildExistingOrderUpdateStep(order: Order, draft: OrderDraft, context: ConversationContext): StateMachineResult {
+  const { items, unavailableNames } = materializeExistingOrderItems(order, draft, context.menuItems);
+  if (unavailableNames.length > 0) {
+    return preserveConversation(
+      ConversationState.ORDER_PLACED,
+      context,
+      `No pude agregar ${unavailableNames.join(', ')} porque ya no está disponible. Tu pedido sigue igual 😊 Si querés, te muestro otras opciones.`,
+    );
+  }
+
+  if (items.length === 0) {
+    return preserveConversation(
+      ConversationState.ORDER_PLACED,
+      context,
+      'Puedo quitar o cambiar productos, pero el pedido necesita al menos uno para poder guardarlo 😊 Decime qué querés dejar.',
+    );
+  }
+
+  const notesLine = draft.notes ? `\n\nNota: ${draft.notes}` : '';
+  return {
+    newState: ConversationState.ORDER_PLACED,
+    responseMessage: `¡Listo! Actualicé tu pedido #${order.id} 😊\n\n${buildOrderItemSummary(items)}${notesLine}\n\nEl equipo verá estos cambios. Si necesitás saber cómo va, preguntame “¿cómo va mi pedido?” 🍽️`,
+    sideEffects: [{ type: 'UPDATE_ORDER', orderId: order.id, items, notes: draft.notes ?? null }],
+    pendingOrder: null,
+    reservationDraft: null,
+    orderDraft: null,
+    pendingSwitch: null,
+  };
+}
+
 export async function processMessage(
   currentState: ConversationState,
   message: string,
@@ -492,6 +816,96 @@ export async function processMessage(
       orderDraft: context.orderDraft,
       pendingSwitch: context.pendingSwitch,
     };
+  }
+
+  const latestOrder = context.latestOrder ?? null;
+  const asksOrderStatus = isOrderStatusQuestion(message);
+  const asksOrderUpdate = latestOrder ? isOrderModificationRequest(message, context.menuItems) : false;
+
+  async function collectExistingOrderUpdate(): Promise<StateMachineResult> {
+    const order = context.latestOrder;
+    if (!order) {
+      return preserveConversation(
+        currentState,
+        context,
+        'No encontré un pedido reciente para modificar 😊 Si querés, escribime qué te gustaría pedir y lo armamos desde cero.',
+      );
+    }
+
+    if (order.status !== 'pending') {
+      return preserveConversation(orderTrackingState(currentState, order), context, orderModificationBlockedMessage(order));
+    }
+
+    const currentDraft = orderDraftFromOrder(order);
+    const fallback = fallbackPendingOrderUpdate(message, order, context.menuItems);
+    const extraction = await extractOrderInfo(message, currentDraft, context.menuItems, context.restaurantName);
+
+    if (extraction === null) {
+      if (!fallback.changed) {
+        return preserveConversation(
+          ConversationState.ORDER_PLACED,
+          context,
+          `Claro, tu pedido #${order.id} sigue pendiente 😊 Decime qué producto o cantidad querés agregar, quitar o cambiar, o escribime la nota que querés dejar.`,
+        );
+      }
+      return buildExistingOrderUpdateStep(order, fallback.draft, context);
+    }
+
+    const fallbackIsNoteOnly =
+      fallback.changed
+      && JSON.stringify(fallback.draft.items) === JSON.stringify(currentDraft.items)
+      && fallback.draft.notes !== currentDraft.notes;
+    if (fallbackIsNoteOnly) {
+      // Una instrucción como "que la horchata sea de morro" debe conservar
+      // los artículos tal cual, incluso si un extractor demasiado entusiasta
+      // intenta convertir la palabra "horchata" en un producto nuevo.
+      return buildExistingOrderUpdateStep(order, fallback.draft, context);
+    }
+
+    const extractedDraft = mergeExistingOrderExtraction(message, extraction, order, context.menuItems);
+    let nextDraft = extractedDraft;
+
+    // El fallback determinista también entiende indicaciones naturales como
+    // "que la horchata sea de morro". Si la IA capturó el producto pero no la
+    // nota, conservamos esa indicación en vez de perderla.
+    if (!extraction.notes && fallback.draft.notes !== currentDraft.notes) {
+      nextDraft = { ...nextDraft, notes: fallback.draft.notes };
+    }
+
+    if (!orderDraftChanged(currentDraft, nextDraft)) {
+      if (fallback.changed) return buildExistingOrderUpdateStep(order, fallback.draft, context);
+      return preserveConversation(
+        ConversationState.ORDER_PLACED,
+        context,
+        extraction.off_flow_reply
+          ?? `Tu pedido #${order.id} sigue pendiente 😊 Decime qué querés agregar, quitar, cambiar o dejar como nota.`,
+      );
+    }
+
+    return buildExistingOrderUpdateStep(order, nextDraft, context);
+  }
+
+  // La consulta de estado tiene prioridad sobre los estados internos. Así se
+  // puede preguntar por un pedido anterior incluso mientras se arma una
+  // reserva o un pedido nuevo, sin perder el borrador actual.
+  if (asksOrderStatus && !asksOrderUpdate) {
+    const statusMessage = latestOrder
+      ? orderStatusMessage(latestOrder)
+      : context.pendingOrder && context.pendingOrder.length > 0
+        ? 'Tu pedido todavía se está armando 😊 Aún no lo confirmé. Si querés, seguimos agregando productos o decime “sí” cuando el resumen esté listo.'
+        : 'Todavía no encuentro un pedido confirmado a tu nombre 😊 Si querés, escribime lo que te gustaría pedir y lo revisamos juntos.';
+    return preserveConversation(orderTrackingState(currentState, latestOrder), context, statusMessage);
+  }
+
+  // Solo los estados sin otro borrador activo pueden editar el último pedido.
+  // Si el cliente está a mitad de una reserva o de un pedido nuevo, ese flujo
+  // conserva prioridad y puede usar SWITCH_CONFIRM como hasta ahora.
+  const canEditExistingOrder =
+    currentState === ConversationState.INITIAL
+    || currentState === ConversationState.ORDER_PLACED
+    || currentState === ConversationState.RESERVATION_PLACED;
+  if (latestOrder && canEditExistingOrder && asksOrderUpdate) {
+    return collectExistingOrderUpdate();
   }
 
   async function collectReservationInfo(enteredFromState: ConversationState): Promise<StateMachineResult> {
@@ -1008,6 +1422,17 @@ export async function processMessage(
 
     case ConversationState.ORDER_PLACED: {
       if (THANKS_REGEX.test(normalizedMessage) && normalizedMessage.length < 45 && !/\b(pedido|reserva|menu|menu)\b/.test(normalizedMessage)) {
+        if (isTrackableOrder(latestOrder)) {
+          return {
+            newState: ConversationState.ORDER_PLACED,
+            responseMessage: '¡Con mucho gusto! 😊 Tu pedido sigue en seguimiento. Si necesitás agregar algo o saber cómo va, escribime por acá.',
+            sideEffects: [],
+            pendingOrder: null,
+            reservationDraft: null,
+            orderDraft: null,
+            pendingSwitch: null,
+          };
+        }
         return {
           newState: ConversationState.INITIAL,
           responseMessage: '¡Con mucho gusto! 😊 Si querés hacer otro pedido o reservar una mesa, escribime y seguimos.',
@@ -1018,7 +1443,7 @@ export async function processMessage(
           pendingSwitch: null,
         };
       }
-      return processMessage(ConversationState.INITIAL, message, {
+      const result = await processMessage(ConversationState.INITIAL, message, {
         ...context,
         conversation: { ...context.conversation, state: ConversationState.INITIAL },
         pendingOrder: null,
@@ -1026,6 +1451,22 @@ export async function processMessage(
         orderDraft: null,
         pendingSwitch: null,
       });
+
+      // Un pedido pendiente/en preparacion mantiene disponible el seguimiento
+      // aunque el mensaje haya sido solo un saludo, una pregunta de menu u
+      // otra interaccion breve que naturalmente terminaria en INITIAL.
+      const isInformationalFollowUp =
+        MENU_REQUEST_REGEX.test(normalizedMessage)
+        || FAQ_REQUEST_REGEX.test(normalizedMessage)
+        || GREETING_REGEX.test(message.trim())
+        || (THANKS_REGEX.test(normalizedMessage) && normalizedMessage.length < 45);
+      if (
+        isTrackableOrder(latestOrder)
+        && (result.newState === ConversationState.INITIAL || (result.newState === ConversationState.TAKING_ORDER && isInformationalFollowUp))
+      ) {
+        return { ...result, newState: ConversationState.ORDER_PLACED };
+      }
+      return result;
     }
 
     case ConversationState.RESERVATION_DATE:

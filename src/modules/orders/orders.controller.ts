@@ -5,6 +5,7 @@ import { AppError } from '../../shared/errors/app-error';
 import { actorOf } from '../../plugins/auth.plugin';
 import { sendTextMessage } from '../whatsapp/whatsapp.client';
 import { findTenantById } from '../tenants/tenants.repository';
+import { closeOrderTrackingConversation } from '../conversations/conversations.repository';
 import { listOrders, getOrderWithLogs, updateOrderStatus, setOrderPosition, removeOrder } from './orders.service';
 import type { OrderStatus } from './orders.types';
 
@@ -98,6 +99,12 @@ export async function patchStatus(request: FastifyRequest, reply: FastifyReply):
   }
 
   const order = await updateOrderStatus(actor.tenantId, paramsResult.data.id, bodyResult.data);
+
+  if (order.status === 'completed' || order.status === 'cancelled') {
+    await closeOrderTrackingConversation(actor.tenantId, order.phone_number).catch((error) => {
+      request.log.error(error, 'Could not close WhatsApp order tracking conversation');
+    });
+  }
 
   const tenant = await findTenantById(actor.tenantId);
   if (tenant?.whatsapp_phone_number_id && tenant?.whatsapp_access_token) {
