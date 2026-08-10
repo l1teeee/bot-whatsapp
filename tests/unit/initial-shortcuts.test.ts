@@ -135,6 +135,27 @@ describe('Saludo mezclado con pedido en el primer mensaje (INITIAL)', () => {
     expect(mockedExtract).not.toHaveBeenCalled();
   });
 
+  it('retoma una alternativa pendiente de un pedido nuevo y conserva la cantidad solicitada', async () => {
+    const first = await processMessage(ConversationState.INITIAL, 'quiero 2 pupusas de ayote', contextWith());
+
+    const afterYes = await processMessage(
+      first.newState,
+      'si',
+      contextWith({ pendingClarification: first.pendingClarification ?? null }),
+    );
+    expect(afterYes.responseMessage).toMatch(/cu[aá]l prefer[ií]s/i);
+
+    const chosen = await processMessage(
+      afterYes.newState,
+      '2',
+      contextWith({ pendingClarification: afterYes.pendingClarification ?? null }),
+    );
+
+    expect(chosen.newState).toBe(ConversationState.CONFIRMING);
+    expect(chosen.orderDraft?.items).toEqual([{ menu_item_id: 3, quantity: 2 }]);
+    expect(chosen.pendingClarification).toBeNull();
+  });
+
   it('si la IA no extrae nada de un mensaje "order", cae al mensaje generico con el menu', async () => {
     mockedRoute.mockResolvedValueOnce({ intent: 'order', reply_text: null });
     mockedExtract.mockResolvedValueOnce({
@@ -150,5 +171,36 @@ describe('Saludo mezclado con pedido en el primer mensaje (INITIAL)', () => {
 
     expect(result.newState).toBe(ConversationState.TAKING_ORDER);
     expect(result.responseMessage).toContain('Bienvenido');
+  });
+
+  it('guarda una aclaración de intención para que un "sí" no reinicie la conversación', async () => {
+    mockedRoute.mockResolvedValueOnce({ intent: 'unclear', reply_text: null });
+
+    const first = await processMessage(ConversationState.INITIAL, 'kiero aser algo', contextWith());
+
+    expect(first.newState).toBe(ConversationState.INITIAL);
+    expect(first.responseMessage).toMatch(/no quiero adivinar/i);
+    expect(first.pendingClarification).toMatchObject({ kind: 'intent' });
+
+    const afterYes = await processMessage(
+      first.newState,
+      'sí',
+      contextWith({ pendingClarification: first.pendingClarification ?? null }),
+    );
+
+    expect(afterYes.newState).toBe(ConversationState.INITIAL);
+    expect(afterYes.responseMessage).toMatch(/para no asumir/i);
+    expect(afterYes.responseMessage).not.toContain('Bienvenido');
+    expect(afterYes.pendingClarification).toMatchObject({ kind: 'intent' });
+
+    const chooseOrder = await processMessage(
+      afterYes.newState,
+      '1',
+      contextWith({ pendingClarification: afterYes.pendingClarification ?? null }),
+    );
+
+    expect(chooseOrder.newState).toBe(ConversationState.TAKING_ORDER);
+    expect(chooseOrder.responseMessage).toMatch(/menú/i);
+    expect(chooseOrder.pendingClarification).toBeNull();
   });
 });

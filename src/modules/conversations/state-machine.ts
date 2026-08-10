@@ -3,8 +3,9 @@ import { parseReservationDateTime, formatReservationDateTime } from '../../share
 import { extractReservationInfo } from '../integrations/openai/reservation-extractor';
 import { extractOrderInfo } from '../integrations/openai/order-extractor';
 import { routeConversationIntent } from '../integrations/openai/intent-router';
+import { resolveClarificationChoice, type ClarificationAction, type ClarificationOption } from '../integrations/openai/clarification-resolver';
 import type { OrderExtraction } from '../integrations/openai/openai.types';
-import { ConversationState, type ConversationContext, type OrderDraft, type PendingSwitch, type ReservationDraft, type StateMachineResult } from './conversations.types';
+import { ConversationState, type ConversationContext, type OrderDraft, type PendingClarification, type PendingSwitch, type ReservationDraft, type StateMachineResult } from './conversations.types';
 import type { MenuItem } from '../menu/menu.types';
 import type { Order, OrderItem } from '../orders/orders.types';
 
@@ -13,6 +14,11 @@ export const RESERVATION_ID_PLACEHOLDER = '{{RESERVATION_ID}}';
 
 const CONFIRMATION_REGEX = /^(si|ok|dale|confirmo|confirmar|correcto|exacto|asi es|esta bien|adelante|de una|por supuesto|claro|perfecto|todo bien)(?:[\s,!.]*(por favor|gracias|perfecto|esa es|esa opcion|todo bien))?$/i;
 const REJECTION_REGEX = /^(no|cancelar|cancela|mejor no|quiero cambiar|quiero modificar|modificar|corregir)(?:[\s,!.]*(gracias|por favor|el pedido|la reserva))?$/i;
+// En WhatsApp son muy comunes "sii", "sip", "simón", "nop" y pequeñas
+// variaciones. Solo se interpretan como si/no cuando el estado ya espera una
+// confirmacion concreta; fuera de ese contexto siguen siendo texto normal.
+const AFFIRMATIVE_REPLY_REGEX = /^(?:s+i+|sip|simon|ok(?:ey)?|dale|va|vaya|de una|claro|listo|perfecto)(?:\s+(?:porfa|por favor|gracias))?$/i;
+const NEGATIVE_REPLY_REGEX = /^(?:no+|nop|nel|mejor no)(?:\s+(?:porfa|por favor|gracias))?$/i;
 // Antes exigia coincidencia EXACTA ("cancelar" o "salir" solos, nada mas). Un
 // cliente real escribe "quiero salir de este flujo" o "ya no quiero
 // reservar" -- \b en vez de ^...$ reconoce esas frases tambien.
@@ -86,6 +92,16 @@ function normalizeForMatching(value: string): string {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function isAffirmativeReply(value: string): boolean {
+  const normalized = normalizeForMatching(value);
+  return CONFIRMATION_REGEX.test(normalized) || AFFIRMATIVE_REPLY_REGEX.test(normalized);
+}
+
+function isNegativeReply(value: string): boolean {
+  const normalized = normalizeForMatching(value);
+  return REJECTION_REGEX.test(normalized) || NEGATIVE_REPLY_REGEX.test(normalized);
 }
 
 function menuSideEffects(context: ConversationContext): StateMachineResult['sideEffects'] {
@@ -244,6 +260,7 @@ function offTopicReplyPreserving(restaurantName: string, currentState: Conversat
     reservationDraft: context.reservationDraft,
     orderDraft: context.orderDraft,
     pendingSwitch: context.pendingSwitch,
+    pendingClarification: context.pendingClarification ?? null,
   };
 }
 
@@ -518,6 +535,7 @@ function preserveConversation(
     reservationDraft: context.reservationDraft ?? null,
     orderDraft: context.orderDraft ?? null,
     pendingSwitch: context.pendingSwitch ?? null,
+    pendingClarification: context.pendingClarification ?? null,
   };
 }
 
@@ -579,7 +597,23 @@ function cleanAvailabilityRequest(message: string): string {
     .trim();
 }
 
-function unavailableVariantMessage(message: string, menuItems: MenuItem[]): string | null {
+interface UnavailableVariant {
+  responseMessage: string;
+  alternatives: MenuItem[];
+  quantity: number;
+}
+
+function requestedVariantQuantity(message: string): number {
+  const normalized = normalizeForMatching(stripOrderUpdatePrefix(message));
+  const numeric = normalized.match(/(?:^|\s)(\d{1,2})\s*x?\s+(?=[a-z])/);
+  if (numeric?.[1]) return Math.min(20, Math.max(1, Number(numeric[1])));
+
+  const wordAlternatives = Object.keys(SPANISH_NUMBER_WORDS).join('|');
+  const written = normalized.match(new RegExp(`(?:^|\\s)(${wordAlternatives})\\s+(?=[a-z])`));
+  return written?.[1] ? Math.min(20, SPANISH_NUMBER_WORDS[written[1]] ?? 1) : 1;
+}
+
+function unavailableVariant(message: string, menuItems: MenuItem[]): UnavailableVariant | null {
   if (menuItems.length === 0) return null;
 
   const normalizedMessage = normalizeForMatching(message);
@@ -625,11 +659,177 @@ function unavailableVariantMessage(message: string, menuItems: MenuItem[]): stri
   );
   if (missingQualifiers.length === 0) return null;
 
-  const alternatives = familyItems.slice(0, 4).map((item) => item.name).join(', ');
+  const alternatives = familyItems.filter((item) => item.available).slice(0, 4);
+  if (alternatives.length === 0) return null;
+
+  const alternativesLabel = alternatives.map((item) => item.name).join(', ');
   const familyLabel = requestTokens[family.requestIndex] ?? family.token;
   const qualifierLabel = missingQualifiers.join(' ');
 
-  return `¡Gracias por avisarme! 😊 Actualmente no contamos con ${qualifierLabel} en esa preparación. Pero sí tenemos estas opciones de ${familyLabel}: ${alternatives}. ¿Querés cambiarla por alguna de estas?`;
+  return {
+    responseMessage: `¡Gracias por avisarme! 😊 Actualmente no contamos con ${qualifierLabel} en esa preparación. Pero sí tenemos estas opciones de ${familyLabel}: ${alternativesLabel}. ¿Querés cambiarla por alguna de estas?`,
+    alternatives,
+    quantity: requestedVariantQuantity(message),
+  };
+}
+
+function pendingProductAlternative(
+  unavailable: UnavailableVariant,
+  scope: Extract<PendingClarification, { kind: 'product_alternative' }>['scope'],
+  fromState: ConversationState,
+  requestedMessage: string,
+): PendingClarification {
+  return {
+    kind: 'product_alternative',
+    fromState,
+    scope,
+    requestedMessage,
+    quantity: unavailable.quantity,
+    alternatives: unavailable.alternatives.map((item) => ({ menu_item_id: item.id, name: item.name })),
+    attempts: 0,
+  };
+}
+
+function productAlternativeOptionsPrompt(pending: Extract<PendingClarification, { kind: 'product_alternative' }>): string {
+  const options = pending.alternatives
+    .map((alternative, index) => `${index + 1}) ${alternative.name}`)
+    .join('\n');
+  const quantityLabel = pending.quantity > 1 ? ` las ${pending.quantity}` : ' la';
+  return `¡Claro! 😊 ¿Cuál preferís para cambiar${quantityLabel}?\n${options}\n\nPodés responder con el número o escribir el nombre; si lo escribís con algún error, lo reviso contigo.`;
+}
+
+function withPendingClarification(result: StateMachineResult, pendingClarification: PendingClarification | null): StateMachineResult {
+  return { ...result, pendingClarification };
+}
+
+type ProductAlternativeClarification = Extract<PendingClarification, { kind: 'product_alternative' }>;
+
+interface AlternativeSelection {
+  menuItem: MenuItem;
+  quantity: number;
+}
+
+const INTENT_CLARIFICATION_OPTIONS: ClarificationOption[] = [
+  { id: 'intent:order', label: 'Hacer un pedido' },
+  { id: 'intent:reservation', label: 'Reservar una mesa' },
+  { id: 'intent:menu', label: 'Ver el menú' },
+  { id: 'intent:faq', label: 'Hacer una consulta del restaurante' },
+];
+
+function intentClarificationPrompt(): string {
+  return [
+    'No quiero adivinar y equivocarme 😊 ¿Qué necesitás hacer?',
+    '1) Hacer un pedido 🍽️',
+    '2) Reservar una mesa 📅',
+    '3) Ver el menú 📋',
+    '4) Hacer una consulta',
+    '',
+    'Podés responder con el número o escribirlo como te salga; si algo no queda claro, te pregunto antes de hacer cambios.',
+  ].join('\n');
+}
+
+function pendingOrderUpdateClarification(message: string): PendingClarification {
+  return {
+    kind: 'order_update',
+    fromState: ConversationState.ORDER_PLACED,
+    requestedMessage: message,
+    attempts: 0,
+  };
+}
+
+function orderUpdateDetailsPrompt(order: Order): string {
+  return `Claro 😊 Tu pedido #${order.id} sigue pendiente y todavía puedo realizar modificaciones. Decime qué producto o cantidad querés agregar, quitar o cambiar, o escribime la nota que querés dejar.`;
+}
+
+function alternativeMenuItems(pending: ProductAlternativeClarification, menuItems: MenuItem[]): MenuItem[] {
+  const menuById = new Map(menuItems.map((item) => [item.id, item]));
+  return pending.alternatives
+    .map((alternative) => menuById.get(alternative.menu_item_id))
+    .filter((item): item is MenuItem => Boolean(item?.available));
+}
+
+function explicitQuantityFromSelection(message: string): number | null {
+  const normalized = normalizeForMatching(message)
+    .replace(/^(?:quiero|dame|me da|me das|agrega|pon|pone|la opcion)\s+/, '');
+  const numeric = normalized.match(/^(\d{1,2})\s*x?\s+/);
+  if (numeric?.[1]) return Math.min(20, Math.max(1, Number(numeric[1])));
+
+  const wordAlternatives = Object.keys(SPANISH_NUMBER_WORDS).join('|');
+  const written = normalized.match(new RegExp(`^(${wordAlternatives})\\s+`));
+  return written?.[1] ? Math.min(20, SPANISH_NUMBER_WORDS[written[1]] ?? 1) : null;
+}
+
+function chooseAlternativeDeterministically(
+  message: string,
+  pending: ProductAlternativeClarification,
+  menuItems: MenuItem[],
+): AlternativeSelection | null {
+  const alternatives = alternativeMenuItems(pending, menuItems);
+  if (alternatives.length === 0) return null;
+
+  const normalized = normalizeForMatching(message);
+  const indexMatch = normalized.match(/^(?:opcion\s*)?(\d+)\s*[).,-]?$/);
+  if (indexMatch?.[1]) {
+    const byIndex = alternatives[Number(indexMatch[1]) - 1];
+    if (byIndex) return { menuItem: byIndex, quantity: pending.quantity };
+  }
+
+  const parsed = parseOrderText(stripOrderUpdatePrefix(message), alternatives);
+  if (parsed?.length === 1) {
+    return {
+      menuItem: parsed[0]!.menuItem,
+      quantity: explicitQuantityFromSelection(message) ?? pending.quantity,
+    };
+  }
+
+  const candidate = normalized
+    .replace(/^(?:la|el|las|los|de|opcion|quiero|dame|me da|me das)\s+/, '')
+    .replace(/\s+(?:porfa|por favor|gracias)$/i, '')
+    .trim();
+  const fuzzy = findMenuItemByName(candidate, alternatives, 0.68);
+  if (fuzzy) return { menuItem: fuzzy, quantity: explicitQuantityFromSelection(message) ?? pending.quantity };
+
+  // "la de frijol" o "queso" son respuestas naturales, pero un termino como
+  // "pupusa" coincide con varias opciones y no debe elegir al azar.
+  const tokens = candidate.split(/\s+/).filter((token) => token.length >= 3 && !AVAILABILITY_STOP_WORDS.has(token));
+  const byContainedTokens = alternatives.filter((item) => {
+    const itemName = normalizeForMatching(item.name);
+    return tokens.length > 0 && tokens.every((token) => itemName.includes(token));
+  });
+  if (byContainedTokens.length === 1 && byContainedTokens[0]) {
+    return { menuItem: byContainedTokens[0], quantity: explicitQuantityFromSelection(message) ?? pending.quantity };
+  }
+
+  return null;
+}
+
+function appendAlternativeToDraft(draft: OrderDraft, selection: AlternativeSelection): OrderDraft {
+  const items = [...draft.items];
+  const existingIndex = items.findIndex((item) => item.menu_item_id === selection.menuItem.id);
+  if (existingIndex >= 0) {
+    const existing = items[existingIndex]!;
+    items[existingIndex] = {
+      menu_item_id: existing.menu_item_id,
+      quantity: Math.min(20, existing.quantity + selection.quantity),
+    };
+  } else {
+    items.push({ menu_item_id: selection.menuItem.id, quantity: selection.quantity });
+  }
+  return { ...draft, items };
+}
+
+function intentActionFromMessage(message: string, menuItems: MenuItem[]): ClarificationAction | null {
+  const normalized = normalizeForMatching(message);
+  const option = normalized.match(/^([1-4])[.)]?$/)?.[1];
+  if (option === '1') return 'order';
+  if (option === '2') return 'reservation';
+  if (option === '3') return 'menu';
+  if (option === '4') return 'faq';
+  if (MENU_REQUEST_REGEX.test(normalized)) return 'menu';
+  if (/\b(reserv|apartar|mesa)/i.test(normalized)) return 'reservation';
+  if (FAQ_REQUEST_REGEX.test(normalized)) return 'faq';
+  if (parseOrderText(stripGreetingPrefix(message), menuItems, undefined, true)) return 'order';
+  return null;
 }
 
 function isOrderModificationRequest(message: string, menuItems: MenuItem[]): boolean {
@@ -641,6 +841,13 @@ function isOrderModificationRequest(message: string, menuItems: MenuItem[]): boo
   // "2 cocas" se entiende naturalmente como un agregado. La excepcion de
   // arriba evita convertir "quiero hacer otro pedido" en una modificacion.
   return parseOrderText(stripOrderUpdatePrefix(message), menuItems) !== null;
+}
+
+function isIncompleteOrderUpdateRequest(message: string, menuItems: MenuItem[]): boolean {
+  const normalized = normalizeForMatching(message);
+  if (!ORDER_UPDATE_VERB_REGEX.test(normalized) && !GENERIC_ORDER_UPDATE_REGEX.test(normalized)) return false;
+  if (ORDER_NOTE_REGEX.test(normalized)) return false;
+  return parseOrderText(stripOrderUpdatePrefix(message), menuItems) === null;
 }
 
 function parseInlineQuantity(value: string | undefined): number {
@@ -914,6 +1121,7 @@ export async function processMessage(
       reservationDraft: context.reservationDraft,
       orderDraft: context.orderDraft,
       pendingSwitch: context.pendingSwitch,
+      pendingClarification: context.pendingClarification ?? null,
     };
   }
 
@@ -935,9 +1143,12 @@ export async function processMessage(
       return preserveConversation(orderTrackingState(currentState, order), context, orderModificationBlockedMessage(order));
     }
 
-    const unavailableMessage = unavailableVariantMessage(message, context.menuItems);
-    if (unavailableMessage) {
-      return preserveConversation(ConversationState.ORDER_PLACED, context, unavailableMessage);
+    const unavailable = unavailableVariant(message, context.menuItems);
+    if (unavailable) {
+      return withPendingClarification(
+        preserveConversation(ConversationState.ORDER_PLACED, context, unavailable.responseMessage),
+        pendingProductAlternative(unavailable, 'existing_order', ConversationState.ORDER_PLACED, message),
+      );
     }
 
     const currentDraft = orderDraftFromOrder(order);
@@ -946,11 +1157,14 @@ export async function processMessage(
 
     if (extraction === null) {
       if (!fallback.changed) {
-        return preserveConversation(
+        const result = preserveConversation(
           ConversationState.ORDER_PLACED,
           context,
-          `Claro 😊 Tu pedido #${order.id} sigue pendiente y todavía puedo realizar modificaciones. Decime qué producto o cantidad querés agregar, quitar o cambiar, o escribime la nota que querés dejar.`,
+          orderUpdateDetailsPrompt(order),
         );
+        return isIncompleteOrderUpdateRequest(message, context.menuItems)
+          ? withPendingClarification(result, pendingOrderUpdateClarification(message))
+          : result;
       }
       return buildExistingOrderUpdateStep(order, fallback.draft, context);
     }
@@ -978,12 +1192,15 @@ export async function processMessage(
 
     if (!orderDraftChanged(currentDraft, nextDraft)) {
       if (fallback.changed) return buildExistingOrderUpdateStep(order, fallback.draft, context);
-      return preserveConversation(
+      const result = preserveConversation(
         ConversationState.ORDER_PLACED,
         context,
         (GENERIC_ORDER_UPDATE_REGEX.test(normalizedMessage) ? null : extraction.off_flow_reply)
-          ?? `Tu pedido #${order.id} sigue pendiente 😊 Decime qué querés agregar, quitar, cambiar o dejar como nota.`,
+          ?? orderUpdateDetailsPrompt(order),
       );
+      return isIncompleteOrderUpdateRequest(message, context.menuItems)
+        ? withPendingClarification(result, pendingOrderUpdateClarification(message))
+        : result;
     }
 
     return buildExistingOrderUpdateStep(order, nextDraft, context);
@@ -998,18 +1215,15 @@ export async function processMessage(
       : context.pendingOrder && context.pendingOrder.length > 0
         ? 'Tu pedido todavía se está armando 😊 Aún no lo confirmé. Si querés, seguimos agregando productos o decime “sí” cuando el resumen esté listo.'
         : 'Todavía no encuentro un pedido confirmado a tu nombre 😊 Si querés, escribime lo que te gustaría pedir y lo revisamos juntos.';
-    return preserveConversation(orderTrackingState(currentState, latestOrder), context, statusMessage);
-  }
-
-  // Solo los estados sin otro borrador activo pueden editar el último pedido.
-  // Si el cliente está a mitad de una reserva o de un pedido nuevo, ese flujo
-  // conserva prioridad y puede usar SWITCH_CONFIRM como hasta ahora.
-  const canEditExistingOrder =
-    currentState === ConversationState.INITIAL
-    || currentState === ConversationState.ORDER_PLACED
-    || currentState === ConversationState.RESERVATION_PLACED;
-  if (latestOrder && canEditExistingOrder && asksOrderUpdate) {
-    return collectExistingOrderUpdate();
+    const result = preserveConversation(orderTrackingState(currentState, latestOrder), context, statusMessage);
+    const pending = context.pendingClarification;
+    const pendingRequiresEditableOrder =
+      (pending?.kind === 'product_alternative' && pending.scope === 'existing_order')
+      || pending?.kind === 'order_update';
+    if (pendingRequiresEditableOrder && latestOrder?.status !== 'pending') {
+      return withPendingClarification(result, null);
+    }
+    return result;
   }
 
   async function collectReservationInfo(enteredFromState: ConversationState): Promise<StateMachineResult> {
@@ -1146,12 +1360,12 @@ export async function processMessage(
       return pauseForSwitch('order', enteredFromState, message, context);
     }
 
-    const unavailableMessage = unavailableVariantMessage(message, context.menuItems);
-    if (unavailableMessage) {
-      return preserveConversation(
-        enteredFromState === ConversationState.CONFIRMING ? ConversationState.CONFIRMING : ConversationState.TAKING_ORDER,
-        context,
-        unavailableMessage,
+    const unavailable = unavailableVariant(message, context.menuItems);
+    if (unavailable) {
+      const nextState = enteredFromState === ConversationState.CONFIRMING ? ConversationState.CONFIRMING : ConversationState.TAKING_ORDER;
+      return withPendingClarification(
+        preserveConversation(nextState, context, unavailable.responseMessage),
+        pendingProductAlternative(unavailable, 'new_order', nextState, message),
       );
     }
 
@@ -1242,6 +1456,277 @@ export async function processMessage(
         : currentDraft.notes;
 
     return buildOrderConfirmStep({ items, notes }, context);
+  }
+
+  async function resolvePendingClarification(): Promise<StateMachineResult | null> {
+    const pending = context.pendingClarification;
+    if (!pending) return null;
+
+    if (pending.kind === 'product_alternative') {
+      const finishWithoutChoice = (
+        responseMessage: string,
+        nextState: ConversationState = pending.fromState,
+      ): StateMachineResult =>
+        withPendingClarification(
+          preserveConversation(nextState, context, responseMessage),
+          null,
+        );
+
+      if (pending.scope === 'existing_order') {
+        if (!latestOrder) {
+          return finishWithoutChoice(
+            'No encuentro ya el pedido al que le íbamos a hacer el cambio 😊 Si querés, decime qué te gustaría pedir y lo armamos de nuevo.',
+            orderTrackingState(pending.fromState, null),
+          );
+        }
+        if (latestOrder.status !== 'pending') {
+          return finishWithoutChoice(
+            orderModificationBlockedMessage(latestOrder),
+            orderTrackingState(pending.fromState, latestOrder),
+          );
+        }
+      }
+
+      const availableAlternatives = alternativeMenuItems(pending, context.menuItems);
+      if (availableAlternatives.length === 0) {
+        return finishWithoutChoice('Las opciones que te había mostrado ya no están disponibles 😊 No hice ningún cambio. Si querés, pedime el menú y buscamos otra alternativa.');
+      }
+
+      const applySelection = (selection: AlternativeSelection): StateMachineResult => {
+        if (pending.scope === 'existing_order') {
+          // La validación de estado se hizo arriba y se vuelve a delegar al
+          // servicio al persistir; nunca se actualiza un pedido processing.
+          const order = latestOrder!;
+          const nextDraft = appendAlternativeToDraft(orderDraftFromOrder(order), selection);
+          return withPendingClarification(buildExistingOrderUpdateStep(order, nextDraft, context), null);
+        }
+
+        const nextDraft = appendAlternativeToDraft(context.orderDraft ?? { items: [] }, selection);
+        return withPendingClarification(buildOrderConfirmStep(nextDraft, context), null);
+      };
+
+      if (isNegativeReply(message)) {
+        return finishWithoutChoice('No hay problema 😊 No hice ningún cambio. Si querés otra opción o preferís dejarlo igual, decime y seguimos desde donde estábamos.');
+      }
+
+      const deterministicSelection = chooseAlternativeDeterministically(message, pending, context.menuItems);
+      if (deterministicSelection) return applySelection(deterministicSelection);
+
+      if (isAffirmativeReply(message)) {
+        return withPendingClarification(
+          preserveConversation(pending.fromState, context, productAlternativeOptionsPrompt(pending)),
+          { ...pending, attempts: Math.min(3, pending.attempts + 1) },
+        );
+      }
+
+      // Una consulta puntual no cancela la eleccion: se responde y la opcion
+      // queda pendiente para que el cliente pueda retomarla despues.
+      if (MENU_REQUEST_REGEX.test(normalizedMessage)) {
+        return withPendingClarification(
+          preserveConversation(pending.fromState, context, menuMessage(context), menuSideEffects(context)),
+          pending,
+        );
+      }
+      if (FAQ_REQUEST_REGEX.test(normalizedMessage)) {
+        return withPendingClarification(
+          preserveConversation(pending.fromState, context, faqMessage(message, context)),
+          pending,
+        );
+      }
+
+      const aiResolution = await resolveClarificationChoice(
+        message,
+        {
+          kind: 'product_alternative',
+          options: pending.alternatives.map((alternative) => ({
+            id: `menu:${alternative.menu_item_id}`,
+            label: alternative.name,
+          })),
+        },
+        context.restaurantName,
+      );
+      if (aiResolution?.action === 'negative') {
+        return finishWithoutChoice('No hay problema 😊 No hice ningún cambio. Si querés otra opción o preferís dejarlo igual, decime y seguimos desde donde estábamos.');
+      }
+      if (aiResolution?.action === 'affirmative') {
+        return withPendingClarification(
+          preserveConversation(pending.fromState, context, productAlternativeOptionsPrompt(pending)),
+          { ...pending, attempts: Math.min(3, pending.attempts + 1) },
+        );
+      }
+      if (aiResolution?.action === 'choose_option' && aiResolution.option_id) {
+        const selectedId = Number(aiResolution.option_id.replace(/^menu:/, ''));
+        const selectedItem = availableAlternatives.find((item) => item.id === selectedId);
+        if (selectedItem) return applySelection({ menuItem: selectedItem, quantity: pending.quantity });
+      }
+
+      const retried = { ...pending, attempts: Math.min(3, pending.attempts + 1) };
+      const retryLead = retried.attempts >= 2
+        ? 'Todavía no quiero asumir cuál opción querés y cambiar algo por error 😊'
+        : 'No alcancé a identificar cuál de las opciones preferís 😊';
+      return withPendingClarification(
+        preserveConversation(
+          pending.fromState,
+          context,
+          `${retryLead}\n${productAlternativeOptionsPrompt(retried)}\n\nSi preferís otra cosa distinta, escribime cuál y lo revisamos antes de cambiar el pedido.`,
+        ),
+        retried,
+      );
+    }
+
+    if (pending.kind === 'order_update') {
+      const finishOrderUpdate = (responseMessage: string, nextState: ConversationState): StateMachineResult =>
+        withPendingClarification(preserveConversation(nextState, context, responseMessage), null);
+      if (!latestOrder) {
+        return finishOrderUpdate(
+          'No encuentro ya el pedido que íbamos a modificar 😊 Si querés, decime qué te gustaría pedir y lo armamos desde cero.',
+          orderTrackingState(pending.fromState, null),
+        );
+      }
+      if (latestOrder.status !== 'pending') {
+        return finishOrderUpdate(
+          orderModificationBlockedMessage(latestOrder),
+          orderTrackingState(pending.fromState, latestOrder),
+        );
+      }
+      if (isNegativeReply(message)) {
+        return finishOrderUpdate(
+          `No hay problema 😊 Dejé tu pedido #${latestOrder.id} igual, sin cambios. Si más tarde querés ajustar algo, escribime por acá.`,
+          ConversationState.ORDER_PLACED,
+        );
+      }
+      if (isAffirmativeReply(message)) {
+        const retried = { ...pending, attempts: Math.min(3, pending.attempts + 1) };
+        return withPendingClarification(
+          preserveConversation(ConversationState.ORDER_PLACED, context, orderUpdateDetailsPrompt(latestOrder)),
+          retried,
+        );
+      }
+      if (MENU_REQUEST_REGEX.test(normalizedMessage)) {
+        return withPendingClarification(
+          preserveConversation(ConversationState.ORDER_PLACED, context, menuMessage(context), menuSideEffects(context)),
+          pending,
+        );
+      }
+      if (FAQ_REQUEST_REGEX.test(normalizedMessage)) {
+        return withPendingClarification(
+          preserveConversation(ConversationState.ORDER_PLACED, context, faqMessage(message, context)),
+          pending,
+        );
+      }
+
+      // La extracción normal de pedidos ya es el fallback de IA con el menú
+      // completo y el pedido real. Si no logra un cambio seguro, conserva la
+      // pregunta de modificación; si logra uno, buildExistingOrderUpdateStep
+      // devuelve un resultado terminal que limpia la aclaración.
+      const result = await collectExistingOrderUpdate();
+      if (result.pendingClarification?.kind === 'order_update') {
+        return withPendingClarification(result, {
+          ...result.pendingClarification,
+          attempts: Math.min(3, pending.attempts + 1),
+        });
+      }
+      return result;
+    }
+
+    const directAction = intentActionFromMessage(message, context.menuItems);
+    const aiResolution = directAction
+      ? { action: directAction, option_id: null }
+      : isAffirmativeReply(message)
+        ? { action: 'affirmative' as const, option_id: null }
+        : isNegativeReply(message)
+          ? { action: 'negative' as const, option_id: null }
+          : await resolveClarificationChoice(
+            message,
+            { kind: 'intent', options: INTENT_CLARIFICATION_OPTIONS },
+            context.restaurantName,
+          );
+    const action = aiResolution?.action ?? 'unclear';
+
+    if (action === 'order') {
+      if (normalizeForMatching(message).match(/^1[.)]?$/)) {
+        return withPendingClarification(
+          {
+            newState: ConversationState.TAKING_ORDER,
+            responseMessage: `${menuMessage(context)}\n\nCuando elijas, escribime la cantidad y lo preparamos juntos 😊`,
+            sideEffects: menuSideEffects(context),
+            pendingOrder: null,
+            reservationDraft: null,
+            orderDraft: null,
+            pendingSwitch: null,
+          },
+          null,
+        );
+      }
+      const result = await collectOrderInfo(ConversationState.INITIAL);
+      return result.pendingClarification === undefined ? withPendingClarification(result, null) : result;
+    }
+    if (action === 'reservation') {
+      const result = await collectReservationInfo(ConversationState.INITIAL);
+      return result.pendingClarification === undefined ? withPendingClarification(result, null) : result;
+    }
+    if (action === 'menu') {
+      return withPendingClarification(
+        {
+          newState: ConversationState.TAKING_ORDER,
+          responseMessage: menuMessage(context),
+          sideEffects: menuSideEffects(context),
+          pendingOrder: null,
+          reservationDraft: null,
+          orderDraft: null,
+          pendingSwitch: null,
+        },
+        null,
+      );
+    }
+    if (action === 'faq') {
+      return withPendingClarification(
+        {
+          newState: ConversationState.INITIAL,
+          responseMessage: 'Claro 😊 Escribime tu pregunta sobre el restaurante y te respondo con la información que tengo confirmada.',
+          sideEffects: [],
+          pendingOrder: null,
+          reservationDraft: null,
+          orderDraft: null,
+          pendingSwitch: null,
+        },
+        null,
+      );
+    }
+    if (action === 'negative') {
+      return withPendingClarification(
+        preserveConversation(ConversationState.INITIAL, context, 'No hay problema 😊 Cuando quieras, contame qué necesitás y lo vemos juntos.'),
+        null,
+      );
+    }
+
+    const retried: PendingClarification = { ...pending, attempts: Math.min(3, pending.attempts + 1) };
+    const retryLead = action === 'affirmative'
+      ? 'Para no asumir, necesito que me digás cuál de estas opciones querés 😊'
+      : retried.attempts >= 2
+        ? 'Todavía no alcancé a entender qué necesitás, y prefiero preguntarte antes de hacer algo equivocado 😊'
+        : 'No quiero adivinar lo que necesitás 😊';
+    return withPendingClarification(
+      preserveConversation(ConversationState.INITIAL, context, `${retryLead}\n\n${intentClarificationPrompt()}`),
+      retried,
+    );
+  }
+
+  // La aclaracion pendiente se atiende antes de interpretar un posible cambio
+  // libre. Asi "2" o "pupusa de queso" conservan la cantidad y el pedido al
+  // que pertenecen, en vez de caer como un mensaje inicial sin contexto.
+  const clarificationResult = await resolvePendingClarification();
+  if (clarificationResult) return clarificationResult;
+
+  // Solo los estados sin otro borrador activo pueden editar el último pedido.
+  // Si el cliente está a mitad de una reserva o de un pedido nuevo, ese flujo
+  // conserva prioridad y puede usar SWITCH_CONFIRM como hasta ahora.
+  const canEditExistingOrder =
+    currentState === ConversationState.INITIAL
+    || currentState === ConversationState.ORDER_PLACED
+    || currentState === ConversationState.RESERVATION_PLACED;
+  if (latestOrder && canEditExistingOrder && asksOrderUpdate) {
+    return collectExistingOrderUpdate();
   }
 
   switch (currentState) {
@@ -1349,16 +1834,17 @@ export async function processMessage(
       // TODO el resultado en vez de mostrar un pedido parcial como si fuera
       // completo -- mejor pasarle la posta a la IA (mas abajo) que perder un
       // item en silencio en el primer contacto.
-      const unavailableMessage = unavailableVariantMessage(message, context.menuItems);
-      if (unavailableMessage) {
+      const unavailable = unavailableVariant(message, context.menuItems);
+      if (unavailable) {
         return {
           newState: ConversationState.TAKING_ORDER,
-          responseMessage: unavailableMessage,
+          responseMessage: unavailable.responseMessage,
           sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
           pendingOrder: null,
           reservationDraft: null,
           orderDraft: null,
           pendingSwitch: null,
+          pendingClarification: pendingProductAlternative(unavailable, 'new_order', ConversationState.TAKING_ORDER, message),
         };
       }
 
@@ -1446,12 +1932,18 @@ export async function processMessage(
       if (routed?.intent === 'unclear') {
         return {
           newState: ConversationState.INITIAL,
-          responseMessage: `${WELCOME_GREETING(context.restaurantName)}\n\n${threeOptionsList(context.menuLink)}\n\nContame qué necesitás y lo vemos juntos.`,
+          responseMessage: intentClarificationPrompt(),
           sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
           pendingOrder: null,
           reservationDraft: null,
           orderDraft: null,
           pendingSwitch: null,
+          pendingClarification: {
+            kind: 'intent',
+            fromState: ConversationState.INITIAL,
+            requestedMessage: message,
+            attempts: 0,
+          },
         };
       }
 
@@ -1497,8 +1989,8 @@ export async function processMessage(
     case ConversationState.CONFIRMING: {
       const explicitlyChangesFlow = /\b(cambiar|pausar|hacer lo nuevo|mejor eso|otra cosa|quiero reservar|quiero pedir)\b/.test(normalizedMessage);
       const explicitlyKeepsFlow = /\b(seguir|continuar|terminar|lo que estabamos|mi pedido|mi reserva)\b/.test(normalizedMessage);
-      const isConfirmation = (CONFIRMATION_REGEX.test(normalizedMessage) || explicitlyKeepsFlow) && !explicitlyChangesFlow;
-      const isRejection = REJECTION_REGEX.test(normalizedMessage) || explicitlyChangesFlow;
+      const isConfirmation = (isAffirmativeReply(normalizedMessage) || explicitlyKeepsFlow) && !explicitlyChangesFlow;
+      const isRejection = isNegativeReply(normalizedMessage) || explicitlyChangesFlow;
 
       if (isConfirmation && context.pendingOrder && context.pendingOrder.length > 0) {
         // Re-validar contra el menu fresco antes de confirmar a ciegas: si
@@ -1608,8 +2100,8 @@ export async function processMessage(
         return exitToInitial();
       }
 
-      const isConfirmation = CONFIRMATION_REGEX.test(normalizedMessage);
-      const isRejection = REJECTION_REGEX.test(normalizedMessage);
+      const isConfirmation = isAffirmativeReply(normalizedMessage);
+      const isRejection = isNegativeReply(normalizedMessage);
 
       const draft = context.reservationDraft;
 
@@ -1697,8 +2189,8 @@ export async function processMessage(
 
       const explicitlyChangesFlow = /\b(cambiar|pausar|hacer lo nuevo|mejor eso|otra cosa|quiero reservar|quiero pedir)\b/.test(normalizedMessage);
       const explicitlyKeepsFlow = /\b(seguir|continuar|terminar|lo que estabamos|mi pedido|mi reserva)\b/.test(normalizedMessage);
-      const isConfirmation = (CONFIRMATION_REGEX.test(normalizedMessage) || explicitlyKeepsFlow) && !explicitlyChangesFlow;
-      const isRejection = REJECTION_REGEX.test(normalizedMessage) || explicitlyChangesFlow;
+      const isConfirmation = (isAffirmativeReply(normalizedMessage) || explicitlyKeepsFlow) && !explicitlyChangesFlow;
+      const isRejection = isNegativeReply(normalizedMessage) || explicitlyChangesFlow;
 
       if (isConfirmation) {
         // El cliente prefiere seguir con lo que tenia en curso: se descarta la

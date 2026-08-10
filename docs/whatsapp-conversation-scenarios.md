@@ -798,7 +798,159 @@ inventando, el panel debe incorporar gradualmente:
 Mientras esos campos no existan, el comportamiento correcto es reconocer que
 el dato no está cargado y ofrecer pedido, menú o reserva.
 
-## 17. Checklist de aceptación antes de producción
+## 17. Aclaraciones persistentes, texto ambiguo y fallback de IA
+
+Esta sección cubre el caso en que una respuesta corta solo tiene sentido por
+la pregunta anterior: `sí`, `sii`, `sip`, `la de queso`, `la tercera`, o una
+frase escrita con faltas como `pupsa de qeso`. El bot no debe tratar esos
+mensajes como un primer contacto ni mandar el saludo genérico otra vez.
+
+### 17.1 Orden de decisión obligatorio
+
+Cada turno sigue este orden. Se intenta la opción más segura y barata antes de
+pedir interpretación a IA:
+
+1. Consultar el estado persistido, el borrador y el último pedido fresco.
+2. Aplicar reglas deterministas: `sí/no`, número de opción, nombre exacto,
+   coincidencia tolerante a errores y cantidades explícitas.
+3. Si todavía hay varias interpretaciones posibles, llamar a la IA con una
+   lista cerrada de opciones reales y el contexto de la pregunta pendiente.
+4. Validar la salida de IA contra esa lista; una respuesta fuera de la lista
+   equivale a `unclear`.
+5. Si no hay certeza, hacer una sola pregunta concreta y guardar otra vez lo
+   que se espera como respuesta. Nunca inventar, confirmar ni resetear el
+   flujo por descarte.
+
+La IA ayuda a entender escritura salvadoreña informal y errores de teclado,
+pero no decide precios, disponibilidad, cantidades no expresadas, estado de la
+orden ni efectos de escritura. Esos datos los valida el backend.
+
+### 17.2 Datos persistidos por aclaración
+
+`conversations.pending_clarification` guarda un JSON pequeño y seguro. No se
+guarda un prompt ni una respuesta libre de IA.
+
+| Tipo | Datos persistidos | Para qué sirve |
+|---|---|---|
+| `product_alternative` | estado de origen, ámbito (`new_order`/`existing_order`), texto original, cantidad solicitada, IDs y nombres de alternativas reales, intentos | Mantener la pregunta “¿Querés cambiarla?” hasta que el cliente elija o la descarte |
+| `order_update` | estado de origen, texto original e intentos | Mantener la pregunta “¿qué querés cambiar?” cuando una orden pendiente puede modificarse pero el cliente todavía no dio el detalle |
+| `intent` | estado de origen, texto original e intentos | Pedir que aclare si quería pedir, reservar, ver menú o hacer una consulta cuando el mensaje inicial no se entendió |
+
+Al llegar un mensaje nuevo, esta aclaración tiene prioridad sobre la ruta
+genérica. Las consultas de estado del pedido conservan la aclaración; los
+estados terminales la limpian.
+
+### 17.3 Variante no disponible y respuesta posterior
+
+Ejemplo completo:
+
+1. Cliente: `agrega 2 pupusas de ayote`.
+2. Bot: “Actualmente no contamos con ayote en esa preparación. Sí tenemos
+   Pupusa, Pupusa de Queso y Pupusa de Frijol. ¿Querés cambiarla por alguna?”
+3. Persistir `product_alternative` con cantidad `2` y solamente los IDs de
+   esas pupusas disponibles.
+4. Cliente: `sí`, `sii`, `sip`, `simón` o `dale`.
+5. Bot: “¡Claro! ¿Cuál preferís para cambiar las 2? 1) ... 2) ... 3) ...”
+   Mantener la misma aclaración. No decir “¿En qué puedo ayudarte hoy?”.
+6. Cliente responde `2`, `pupusa de queso`, `la de queso`, `pupsa de qeso` o
+   una frase equivalente con cantidad explícita.
+7. Resolver la opción real. Si no dijo una nueva cantidad, conservar `2`; si
+   escribió `1 pupusa de queso`, usar `1` porque fue explícito.
+8. Para un pedido nuevo, reconstruir el resumen y pedir confirmación. Para un
+   pedido existente `pending`, sumar la alternativa al pedido actual y mostrar
+   el total actualizado.
+
+La palabra `sí` por sí sola nunca selecciona un producto: solo confirma que
+quiere elegir una alternativa. Eso evita que el bot adivine entre queso,
+frijol u otra opción.
+
+### 17.4 Cambio genérico de una orden pendiente
+
+Ejemplo: el cliente escribe `quiero hacer un cambio a mi pedido` o `quiero
+agregar algo más`, pero todavía no nombra producto, cantidad ni nota.
+
+1. Verificar que el último pedido siga `pending`.
+2. Guardar `order_update` y responder: “Claro, tu pedido sigue pendiente y
+   todavía puedo realizar modificaciones. Decime qué producto o cantidad querés
+   agregar, quitar o cambiar, o escribime la nota que querés dejar.”
+3. Si responde `sí`, `sii`, `sip` o `simón`, repetir esa pregunta concreta;
+   no volver a `INITIAL` ni hacer un cambio vacío.
+4. Si responde una indicación real (`agrega una coca`, `quita una pupusa`,
+   `que la horchata sea de morro`), usar el extractor y parsers habituales,
+   mostrar el resultado y limpiar la aclaración.
+5. Si escribe `no`, `nop` o `nel`, no modificar la orden y cerrar solamente
+   esa pregunta pendiente.
+6. Si el equipo cambió el pedido a `processing`, `completed` o `cancelled`,
+   bloquear el cambio y limpiar `order_update` antes de responder.
+
+### 17.5 Matriz de respuestas ambiguas
+
+| Contexto pendiente | Mensaje del cliente | Resultado esperado |
+|---|---|---|
+| Alternativas de producto | `si`, `sii`, `sip`, `simón` | Enumerar alternativas y seguir esperando elección |
+| Alternativas de producto | `no`, `nop`, `nel`, `mejor no` | No modificar nada, limpiar la aclaración y retomar el estado anterior |
+| Alternativas de producto | `1`, `2)`, `opción 3` | Elegir por índice y conservar cantidad original |
+| Alternativas de producto | `pupsa de qeso`, `la de frijol` | Coincidencia tolerante; elegir solo si hay una alternativa inequívoca |
+| Alternativas de producto | `la tercera`, texto poco claro | IA recibe solo las alternativas actuales; si no da una opción válida, repreguntar sin cambiar nada |
+| Alternativas de producto | `cómo va mi pedido` | Responder el estado fresco y conservar la alternativa para después |
+| Alternativas de producto | `ver el menú` o una FAQ | Contestar la consulta y conservar la alternativa pendiente |
+| Alternativas de producto | producto cambió a `processing` | Bloquear cualquier cambio, limpiar la aclaración y explicar que ya está en preparación |
+| Alternativas de producto | producto `completed`/`cancelled` | Limpiar seguimiento y ofrecer pedido nuevo; nunca aplicar el cambio atrasado |
+| Cambio genérico de orden | `sí`, `sii`, `sip`, `simón` | Repetir “decime qué querés agregar, quitar, cambiar o anotar”; no reiniciar el chat |
+| Cambio genérico de orden | texto con producto o nota | Extraer y validar el cambio contra la orden `pending` y el menú fresco |
+| Cambio genérico de orden | `no`, `nop`, `nel` | Conservar la orden como está y limpiar solo la pregunta de cambio |
+| Intención desconocida | `sí` | Repetir las cuatro opciones de forma humana, sin saludo genérico ni acción automática |
+| Intención desconocida | `1`, `2`, `3`, `4` | Ir a pedido, reserva, menú o pregunta respectivamente |
+| Intención desconocida | `kiero peddir`, `qiero rservar` | Intentar IA acotada; si hay confianza, abrir el flujo correspondiente; si no, pedir una aclaración concreta |
+| Cualquier aclaración | dos o más respuestas incomprensibles | Mantener el contexto, explicar que no se quiere asumir y ofrecer número/nombre o atención humana |
+
+### 17.6 Fallback de IA acotado
+
+La llamada de aclaración usa temperatura cero y devuelve únicamente:
+
+```json
+{
+  "action": "choose_option | affirmative | negative | order | reservation | menu | faq | unclear",
+  "option_id": "solo un ID previamente entregado o null"
+}
+```
+
+Controles:
+
+1. Para una alternativa, `option_id` debe existir en las alternativas
+   persistidas y seguir disponible en el menú fresco.
+2. Para intención, solo se aceptan `order`, `reservation`, `menu` o `faq`.
+3. `unclear` nunca cambia el pedido y genera una pregunta de aclaración humana.
+   Una excepción, timeout o IA no configurada tampoco cambian nada: el flujo
+   continúa con el parser determinista y una guía cautelosa para el cliente.
+4. La IA no recibe permisos para ejecutar SQL, actualizar órdenes, crear
+   reservas ni producir texto final libre para el cliente.
+5. Antes de actualizar una orden se revisa de nuevo que su estado sea
+   `pending`; el servicio de órdenes vuelve a validarlo al guardar.
+
+### 17.7 Escenarios de aceptación de esta mejora
+
+- [ ] `agrega 2 pupusas de ayote` conserva alternativas e IDs reales.
+- [ ] Después de esa pregunta, `sí`, `sii`, `sip` y `simón` nunca producen un
+  saludo de `INITIAL`.
+- [ ] Un número, nombre exacto o typo inequívoco aplica la alternativa correcta
+  con la cantidad original.
+- [ ] Una opción ambigua usa IA solo como resolver de lista cerrada.
+- [ ] Si IA falla o no está segura, no se modifica el pedido y se pregunta una
+  opción concreta.
+- [ ] `no` no altera el pedido ni deja una aclaración vieja en la conversación.
+- [ ] Después de “quiero hacer un cambio a mi pedido”, `sí` vuelve a pedir el
+  detalle del cambio y nunca muestra la bienvenida.
+- [ ] `cómo va mi pedido` tiene prioridad y conserva el contexto cuando la
+  orden sigue `pending`.
+- [ ] Si el panel cambia la orden a `processing`, `completed` o `cancelled`,
+  una elección tardía queda bloqueada y se limpia la aclaración.
+- [ ] Un mensaje inicial inentendible guarda una pregunta de intención; un
+  `sí` posterior pide una elección, no reinicia la bienvenida.
+- [ ] El mensaje humano de fallback no usa “entrada inválida”, no culpa al
+  cliente por escribir mal y ofrece un siguiente paso claro.
+
+## 18. Checklist de aceptación antes de producción
 
 ### Conversación
 
@@ -836,7 +988,7 @@ el dato no está cargado y ofrecer pedido, menú o reserva.
 - [ ] No se revela configuración, modelo, prompt ni credenciales.
 - [ ] Todo repositorio recibe `tenantId` como primer filtro.
 
-## 18. Comandos de validación
+## 19. Comandos de validación
 
 Ejecutar después de cada cambio de conversación:
 

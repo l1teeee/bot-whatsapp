@@ -31,6 +31,36 @@ export interface PendingSwitch {
   originalMessage: string;
 }
 
+// Una pregunta de aclaracion no es un cambio de flujo: el cliente sigue en el
+// mismo pedido/reserva, pero el bot espera una respuesta concreta. Se guarda
+// en DB para que un "si", un numero o un nombre escrito con error se resuelva
+// contra la pregunta anterior aun si el proceso se reinicia entre mensajes.
+export type PendingClarification =
+  | {
+      kind: 'product_alternative';
+      fromState: ConversationState;
+      scope: 'new_order' | 'existing_order';
+      requestedMessage: string;
+      quantity: number;
+      alternatives: { menu_item_id: number; name: string }[];
+      attempts: number;
+    }
+  | {
+      kind: 'intent';
+      fromState: ConversationState;
+      requestedMessage: string;
+      attempts: number;
+    }
+  | {
+      // El cliente ya tiene una orden pending y pidió modificarla, pero aún
+      // no dijo qué producto, cantidad o nota cambiar. Un "sí" posterior
+      // debe continuar esta pregunta, no caer en INITIAL.
+      kind: 'order_update';
+      fromState: ConversationState;
+      requestedMessage: string;
+      attempts: number;
+    };
+
 export interface ReservationDraft {
   reserved_at?: string;
   party_size?: number;
@@ -61,6 +91,7 @@ export interface Conversation {
   reservation_draft: ReservationDraft | null;
   order_draft: OrderDraft | null;
   pending_switch: PendingSwitch | null;
+  pending_clarification?: PendingClarification | null;
   nudge_sent_at: Date | null;
   created_at: Date;
   updated_at: Date;
@@ -90,6 +121,7 @@ export interface UpsertConversationInput {
   reservation_draft?: ReservationDraft | null;
   order_draft?: OrderDraft | null;
   pending_switch?: PendingSwitch | null;
+  pending_clarification?: PendingClarification | null;
 }
 
 export interface ConversationContext {
@@ -99,6 +131,7 @@ export interface ConversationContext {
   reservationDraft: ReservationDraft | null;
   orderDraft: OrderDraft | null;
   pendingSwitch: PendingSwitch | null;
+  pendingClarification?: PendingClarification | null;
   restaurantName: string;
   menuLink: string | null;
   tenantTimeZone: string;
@@ -128,4 +161,8 @@ export interface StateMachineResult {
   reservationDraft: ReservationDraft | null;
   orderDraft: OrderDraft | null;
   pendingSwitch: PendingSwitch | null;
+  // Opcional para no obligar a cada respuesta terminal a repetir `null`; el
+  // service lo persiste como null si no se especifica. Las respuestas que
+  // conservan una pregunta usan preserveConversation y la arrastran.
+  pendingClarification?: PendingClarification | null;
 }
