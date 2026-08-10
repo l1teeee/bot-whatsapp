@@ -3,7 +3,7 @@ import { parseReservationDateTime, formatReservationDateTime } from '../../share
 import { extractReservationInfo } from '../integrations/openai/reservation-extractor';
 import { extractOrderInfo } from '../integrations/openai/order-extractor';
 import { routeConversationIntent } from '../integrations/openai/intent-router';
-import { ConversationState, type ConversationContext, type OrderDraft, type ReservationDraft, type StateMachineResult } from './conversations.types';
+import { ConversationState, type ConversationContext, type OrderDraft, type PendingSwitch, type ReservationDraft, type StateMachineResult } from './conversations.types';
 import type { MenuItem } from '../menu/menu.types';
 
 export const ORDER_ID_PLACEHOLDER = '{{ORDER_ID}}';
@@ -42,6 +42,7 @@ function exitToInitial(): StateMachineResult {
     pendingOrder: null,
     reservationDraft: null,
     orderDraft: null,
+    pendingSwitch: null,
   };
 }
 
@@ -53,6 +54,7 @@ function offTopicReply(restaurantName: string): StateMachineResult {
     pendingOrder: null,
     reservationDraft: null,
     orderDraft: null,
+    pendingSwitch: null,
   };
 }
 
@@ -67,6 +69,48 @@ function offTopicReplyPreserving(restaurantName: string, currentState: Conversat
     pendingOrder: context.pendingOrder,
     reservationDraft: context.reservationDraft,
     orderDraft: context.orderDraft,
+    pendingSwitch: context.pendingSwitch,
+  };
+}
+
+// Deteccion barata (sin IA) de que el mensaje probablemente sea otra cosa
+// distinta al campo que se esta pidiendo ahora mismo. Deliberadamente
+// conservadora: solo dispara con senales explicitas (palabra "menu", raiz de
+// reserva, o productos identificables), nunca por descarte generico -- asi
+// "mañana a las 8" nunca se confunde con otra intencion.
+type OtherIntent = { kind: 'reservation' } | { kind: 'order'; parsedItems: ParsedItem[] } | { kind: 'menu' };
+
+function detectOtherIntent(message: string, menuItems: MenuItem[]): OtherIntent | null {
+  // Sin \b final a proposito, misma razon que isReservation mas abajo: la
+  // raiz "reserv" tiene que cazar reservar/reserva/reservacion.
+  if (/\b(reserv|apartar)/i.test(message)) {
+    return { kind: 'reservation' };
+  }
+  if (/\bmenu\b/i.test(message)) {
+    return { kind: 'menu' };
+  }
+  const parsedItems = parseOrderText(message, menuItems);
+  if (parsedItems) {
+    return { kind: 'order', parsedItems };
+  }
+  return null;
+}
+
+function switchConfirmPrompt(pending: PendingSwitch): string {
+  const otherLabel = pending.kind === 'reservation' ? 'tu reserva' : 'tu pedido';
+  return `Estas a mitad de ${otherLabel} en curso. Queres seguir con eso o preferis hacer otra cosa? Responde "si" para seguir o "no" para cambiar.`;
+}
+
+function pauseForSwitch(kind: PendingSwitch['kind'], fromState: ConversationState, message: string, context: ConversationContext): StateMachineResult {
+  const pendingSwitch: PendingSwitch = { kind, fromState, originalMessage: message };
+  return {
+    newState: ConversationState.SWITCH_CONFIRM,
+    responseMessage: switchConfirmPrompt(pendingSwitch),
+    sideEffects: [],
+    pendingOrder: context.pendingOrder,
+    reservationDraft: context.reservationDraft,
+    orderDraft: context.orderDraft,
+    pendingSwitch,
   };
 }
 
@@ -105,6 +149,7 @@ function buildReservationStep(draft: ReservationDraft, context: ConversationCont
       pendingOrder: null,
       reservationDraft: draft,
       orderDraft: null,
+      pendingSwitch: null,
     };
   }
 
@@ -119,6 +164,7 @@ function buildReservationStep(draft: ReservationDraft, context: ConversationCont
     pendingOrder: null,
     reservationDraft: draft,
     orderDraft: null,
+    pendingSwitch: null,
   };
 }
 
@@ -141,6 +187,7 @@ function buildOrderConfirmStep(draft: OrderDraft, context: ConversationContext):
       pendingOrder: null,
       reservationDraft: null,
       orderDraft: null,
+      pendingSwitch: null,
     };
   }
 
@@ -158,6 +205,7 @@ function buildOrderConfirmStep(draft: OrderDraft, context: ConversationContext):
     pendingOrder: items,
     reservationDraft: null,
     orderDraft: cleanedDraft,
+    pendingSwitch: null,
   };
 }
 
@@ -203,6 +251,7 @@ export async function processMessage(
       pendingOrder: context.pendingOrder,
       reservationDraft: context.reservationDraft,
       orderDraft: context.orderDraft,
+      pendingSwitch: context.pendingSwitch,
     };
   }
 
@@ -215,6 +264,17 @@ export async function processMessage(
     const extraction = await extractReservationInfo(message, currentDraft, context.now, context.tenantTimeZone, context.restaurantName);
 
     if (extraction === null) {
+      // El campo esperado no se pudo leer del mensaje. Antes de repreguntar a
+      // secas, ver si en realidad el cliente cambio de tema (pidio el menu,
+      // quiere reservar de nuevo -- no aplica aca --, etc.) y pausar con
+      // confirmacion en vez de insistir con la reserva en curso.
+      if (enteredFromState !== ConversationState.INITIAL) {
+        const other = detectOtherIntent(message, context.menuItems);
+        if (other && other.kind !== 'reservation') {
+          return pauseForSwitch('reservation', enteredFromState, message, context);
+        }
+      }
+
       if (enteredFromState === ConversationState.RESERVATION_DATE) {
         const parsedDate = parseReservationDateTime(message, context.now, context.tenantTimeZone);
         if (!parsedDate) {
@@ -225,6 +285,7 @@ export async function processMessage(
             pendingOrder: null,
             reservationDraft: currentDraft,
             orderDraft: null,
+            pendingSwitch: null,
           };
         }
         return buildReservationStep({ ...currentDraft, reserved_at: parsedDate.toISOString() }, context);
@@ -244,6 +305,7 @@ export async function processMessage(
             pendingOrder: null,
             reservationDraft: currentDraft,
             orderDraft: null,
+            pendingSwitch: null,
           };
         }
         return buildReservationStep({ ...currentDraft, party_size: partySize }, context);
@@ -259,6 +321,7 @@ export async function processMessage(
             pendingOrder: null,
             reservationDraft: currentDraft,
             orderDraft: null,
+            pendingSwitch: null,
           };
         }
         return buildReservationStep({ ...currentDraft, customer_name: name }, context);
@@ -272,6 +335,7 @@ export async function processMessage(
           pendingOrder: null,
           reservationDraft: currentDraft,
           orderDraft: null,
+          pendingSwitch: null,
         };
       }
 
@@ -320,11 +384,18 @@ export async function processMessage(
           pendingOrder: context.pendingOrder,
           reservationDraft: null,
           orderDraft: currentDraft,
+          pendingSwitch: null,
         };
       }
 
-      // TAKING_ORDER (o MENU_SENT cayendo aca): re-parseo completo de siempre,
-      // reemplaza el draft entero -- asi se comportaba el flujo antes de la IA.
+      // TAKING_ORDER (o MENU_SENT cayendo aca): antes de intentar el re-parseo
+      // completo de siempre, ver si en realidad el cliente cambio de tema
+      // (quiere reservar, pide el menu de nuevo) y pausar con confirmacion.
+      const other = detectOtherIntent(message, context.menuItems);
+      if (other?.kind === 'reservation') {
+        return pauseForSwitch('order', enteredFromState, message, context);
+      }
+
       const parsedItems = parseOrderText(message, context.menuItems);
       if (!parsedItems) {
         return {
@@ -335,6 +406,7 @@ export async function processMessage(
           pendingOrder: null,
           reservationDraft: null,
           orderDraft: null,
+          pendingSwitch: null,
         };
       }
       const freshDraft: OrderDraft = { items: parsedItems.map((entry) => ({ menu_item_id: entry.menuItem.id, quantity: entry.quantity })) };
@@ -342,7 +414,7 @@ export async function processMessage(
     }
 
     if (extraction.switch_intent === 'reservation') {
-      return collectReservationInfo(ConversationState.INITIAL);
+      return pauseForSwitch('order', enteredFromState, message, context);
     }
 
     const hasChanges =
@@ -360,6 +432,7 @@ export async function processMessage(
         pendingOrder: context.pendingOrder,
         reservationDraft: null,
         orderDraft: currentDraft,
+        pendingSwitch: null,
       };
     }
 
@@ -432,6 +505,7 @@ export async function processMessage(
           pendingOrder: null,
           reservationDraft: null,
           orderDraft: null,
+          pendingSwitch: null,
         };
       }
 
@@ -451,6 +525,7 @@ export async function processMessage(
           pendingOrder: null,
           reservationDraft: null,
           orderDraft: null,
+          pendingSwitch: null,
         };
       }
 
@@ -469,6 +544,7 @@ export async function processMessage(
         pendingOrder: null,
         reservationDraft: null,
         orderDraft: null,
+        pendingSwitch: null,
       };
     }
 
@@ -510,6 +586,7 @@ export async function processMessage(
           pendingOrder: null,
           reservationDraft: null,
           orderDraft: null,
+          pendingSwitch: null,
         };
       }
 
@@ -521,6 +598,7 @@ export async function processMessage(
           pendingOrder: null,
           reservationDraft: null,
           orderDraft: null,
+          pendingSwitch: null,
         };
       }
 
@@ -538,6 +616,7 @@ export async function processMessage(
         pendingOrder: null,
         reservationDraft: null,
         orderDraft: null,
+        pendingSwitch: null,
       };
     }
 
@@ -571,6 +650,7 @@ export async function processMessage(
             pendingOrder: null,
             reservationDraft: null,
             orderDraft: null,
+            pendingSwitch: null,
           };
         }
 
@@ -583,6 +663,7 @@ export async function processMessage(
           pendingOrder: null,
           reservationDraft: null,
           orderDraft: null,
+          pendingSwitch: null,
         };
       }
 
@@ -594,6 +675,7 @@ export async function processMessage(
           pendingOrder: null,
           reservationDraft: null,
           orderDraft: null,
+          pendingSwitch: null,
         };
       }
 
@@ -611,6 +693,71 @@ export async function processMessage(
         pendingOrder: null,
         reservationDraft: null,
         orderDraft: null,
+        pendingSwitch: null,
+      };
+    }
+
+    case ConversationState.SWITCH_CONFIRM: {
+      const pending = context.pendingSwitch;
+
+      if (!pending) {
+        // Estado inconsistente (no deberia pasar): tratar como INITIAL.
+        return processMessage(ConversationState.INITIAL, message, { ...context, conversation: { ...context.conversation, state: ConversationState.INITIAL } });
+      }
+
+      const isConfirmation = CONFIRMATION_REGEX.test(normalizedMessage);
+      const isRejection = REJECTION_REGEX.test(normalizedMessage);
+
+      if (isConfirmation) {
+        // El cliente prefiere seguir con lo que tenia en curso: se descarta la
+        // pausa y se repite la pregunta del campo que estaba pendiente, con el
+        // draft intacto (nunca se toco).
+        if (pending.kind === 'reservation') {
+          return {
+            newState: pending.fromState,
+            responseMessage: fieldPromptFor(pending.fromState),
+            sideEffects: [],
+            pendingOrder: null,
+            reservationDraft: context.reservationDraft,
+            orderDraft: null,
+            pendingSwitch: null,
+          };
+        }
+        return {
+          newState: pending.fromState,
+          responseMessage: 'Dale, seguimos con tu pedido. Que mas te gustaria agregar o confirmas?',
+          sideEffects: [],
+          pendingOrder: context.pendingOrder,
+          reservationDraft: null,
+          orderDraft: context.orderDraft,
+          pendingSwitch: null,
+        };
+      }
+
+      if (isRejection) {
+        // El cliente confirma que quiere cambiar de tema: se descarta el draft
+        // en curso y se reprocesa el mensaje original desde cero, como si
+        // llegara recien ahora.
+        const freshContext: ConversationContext = {
+          ...context,
+          reservationDraft: null,
+          orderDraft: null,
+          pendingOrder: null,
+          pendingSwitch: null,
+          conversation: { ...context.conversation, state: ConversationState.INITIAL },
+        };
+        return processMessage(ConversationState.INITIAL, pending.originalMessage, freshContext);
+      }
+
+      // Ni "si" ni "no": repetir la pregunta de confirmacion sin tocar nada.
+      return {
+        newState: ConversationState.SWITCH_CONFIRM,
+        responseMessage: switchConfirmPrompt(pending),
+        sideEffects: [],
+        pendingOrder: context.pendingOrder,
+        reservationDraft: context.reservationDraft,
+        orderDraft: context.orderDraft,
+        pendingSwitch: pending,
       };
     }
 
@@ -622,6 +769,7 @@ export async function processMessage(
         pendingOrder: null,
         reservationDraft: null,
         orderDraft: null,
+        pendingSwitch: null,
       };
     }
   }

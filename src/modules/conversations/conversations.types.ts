@@ -12,6 +12,22 @@ export enum ConversationState {
   RESERVATION_NAME = 7,
   RESERVATION_CONFIRM = 8,
   RESERVATION_PLACED = 9,
+  SWITCH_CONFIRM = 10,
+}
+
+// Que estaba haciendo el cliente antes de que se detectara una intencion
+// distinta a mitad de flujo (reserva o pedido en curso).
+export type SwitchFlowKind = 'reservation' | 'order';
+
+// fromState es el estado exacto al que volver si el cliente dice "no" (ej:
+// RESERVATION_PARTY, no solo "estaba reservando") -- asi se retoma la misma
+// pregunta pendiente en vez de reiniciar el flujo. originalMessage es lo que
+// disparo la deteccion: si el cliente confirma el cambio, se reprocesa ese
+// mismo mensaje desde INITIAL en vez de perderlo.
+export interface PendingSwitch {
+  kind: SwitchFlowKind;
+  fromState: ConversationState;
+  originalMessage: string;
 }
 
 export interface ReservationDraft {
@@ -43,6 +59,7 @@ export interface Conversation {
   last_message: string | null;
   reservation_draft: ReservationDraft | null;
   order_draft: OrderDraft | null;
+  pending_switch: PendingSwitch | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -53,6 +70,7 @@ export interface UpsertConversationInput {
   last_message: string;
   reservation_draft?: ReservationDraft | null;
   order_draft?: OrderDraft | null;
+  pending_switch?: PendingSwitch | null;
 }
 
 export interface ConversationContext {
@@ -61,6 +79,7 @@ export interface ConversationContext {
   pendingOrder: ParsedItem[] | null;
   reservationDraft: ReservationDraft | null;
   orderDraft: OrderDraft | null;
+  pendingSwitch: PendingSwitch | null;
   restaurantName: string;
   menuLink: string | null;
   tenantTimeZone: string;
@@ -82,4 +101,5 @@ export interface StateMachineResult {
   pendingOrder: ParsedItem[] | null;
   reservationDraft: ReservationDraft | null;
   orderDraft: OrderDraft | null;
+  pendingSwitch: PendingSwitch | null;
 }

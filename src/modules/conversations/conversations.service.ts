@@ -19,6 +19,7 @@ function buildFallbackConversation(tenantId: number, phoneNumber: string): Conve
     last_message: null,
     reservation_draft: null,
     order_draft: null,
+    pending_switch: null,
     created_at: new Date(),
     updated_at: new Date(),
   };
@@ -127,6 +128,7 @@ export async function processIncomingMessage(
     pendingOrder,
     reservationDraft: conversation.reservation_draft,
     orderDraft: conversation.order_draft,
+    pendingSwitch: conversation.pending_switch,
     restaurantName: tenant.name,
     menuLink: tenant.menu_link,
     tenantTimeZone: tenant.timezone,
@@ -145,6 +147,7 @@ export async function processIncomingMessage(
     last_message: messageContent,
     reservation_draft: result.reservationDraft,
     order_draft: result.orderDraft,
+    pending_switch: result.pendingSwitch,
   });
 
   let responseMessage = result.responseMessage;
