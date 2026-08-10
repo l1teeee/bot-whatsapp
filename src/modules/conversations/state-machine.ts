@@ -551,6 +551,87 @@ function stripOrderUpdatePrefix(message: string): string {
     .trim();
 }
 
+const AVAILABILITY_STOP_WORDS = new Set([
+  'a', 'al', 'con', 'de', 'del', 'el', 'en', 'la', 'las', 'los', 'mas', 'más',
+  'para', 'por', 'que', 'sea', 'sean', 'un', 'una', 'uno', 'y',
+]);
+const AVAILABILITY_VARIANT_CONNECTORS = new Set(['de', 'con', 'rellena', 'relleno', 'sabor']);
+
+function singularAvailabilityToken(token: string): string {
+  return token.length > 4 && token.endsWith('s') ? token.slice(0, -1) : token;
+}
+
+function availabilityTokens(value: string): string[] {
+  return normalizeForMatching(value)
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .map(singularAvailabilityToken)
+    .filter((token) => token.length >= 3 && !AVAILABILITY_STOP_WORDS.has(token));
+}
+
+function cleanAvailabilityRequest(message: string): string {
+  return normalizeForMatching(stripOrderUpdatePrefix(message))
+    .replace(/^(?:(?:por favor|quiero pedir|quiero ordenar|quiero|quisiera|querria|dame|me da|me das|agrega|agregar|agregale|agregame|anade|anadir|suma|sumar|sumale|pon|pone|ponga|poner|poneme|ponme|ponle|coloca|colocar|coloque|mete|meter)\s+)+/i, '')
+    .replace(/^\d+\s*x?\s+/, '')
+    .replace(/^(?:un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)\s+/i, '')
+    .replace(/\s+(?:por favor|porfa|gracias|muchas gracias)$/i, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .trim();
+}
+
+function unavailableVariantMessage(message: string, menuItems: MenuItem[]): string | null {
+  if (menuItems.length === 0) return null;
+
+  const normalizedMessage = normalizeForMatching(message);
+  // Estas frases son indicaciones válidas del pedido, no variantes que haya
+  // que rechazar: "que la horchata sea de morro", "sin cebolla", etc.
+  if (ORDER_NOTE_REGEX.test(normalizedMessage)) return null;
+
+  const request = cleanAvailabilityRequest(message);
+  const requestTokens = request.split(/\s+/).filter(Boolean);
+  if (requestTokens.length === 0) return null;
+
+  const familyItemsByToken = new Map<string, MenuItem[]>();
+  for (const item of menuItems) {
+    for (const token of availabilityTokens(item.name)) {
+      const familyItems = familyItemsByToken.get(token) ?? [];
+      familyItems.push(item);
+      familyItemsByToken.set(token, familyItems);
+    }
+  }
+
+  const familyMatches = Array.from(familyItemsByToken.keys())
+    .map((token) => ({ token, requestIndex: requestTokens.findIndex((value) => singularAvailabilityToken(value) === token) }))
+    .filter((match) => match.requestIndex >= 0)
+    .sort((first, second) => second.token.length - first.token.length || first.requestIndex - second.requestIndex);
+  const family = familyMatches[0];
+  if (!family) return null;
+
+  const connectorIndex = requestTokens.findIndex(
+    (token, index) => index > family.requestIndex && AVAILABILITY_VARIANT_CONNECTORS.has(token),
+  );
+  if (connectorIndex < 0) return null;
+
+  const qualifierTokens = requestTokens.slice(connectorIndex + 1)
+    .filter((token) => !AVAILABILITY_STOP_WORDS.has(token) && !/^\d+$/.test(token));
+  if (qualifierTokens.length === 0) return null;
+
+  const familyItems = familyItemsByToken.get(family.token) ?? [];
+  const supportedTokens = new Set(
+    familyItems.flatMap((item) => availabilityTokens(`${item.name} ${item.description ?? ''}`)),
+  );
+  const missingQualifiers = qualifierTokens.filter(
+    (token, index, all) => !supportedTokens.has(singularAvailabilityToken(token)) && all.indexOf(token) === index,
+  );
+  if (missingQualifiers.length === 0) return null;
+
+  const alternatives = familyItems.slice(0, 4).map((item) => item.name).join(', ');
+  const familyLabel = requestTokens[family.requestIndex] ?? family.token;
+  const qualifierLabel = missingQualifiers.join(' ');
+
+  return `¡Gracias por avisarme! 😊 Actualmente no contamos con ${qualifierLabel} en esa preparación. Pero sí tenemos estas opciones de ${familyLabel}: ${alternatives}. ¿Querés cambiarla por alguna de estas?`;
+}
+
 function isOrderModificationRequest(message: string, menuItems: MenuItem[]): boolean {
   const normalized = normalizeForMatching(message);
   if (NEW_ORDER_REGEX.test(normalized)) return false;
@@ -854,6 +935,11 @@ export async function processMessage(
       return preserveConversation(orderTrackingState(currentState, order), context, orderModificationBlockedMessage(order));
     }
 
+    const unavailableMessage = unavailableVariantMessage(message, context.menuItems);
+    if (unavailableMessage) {
+      return preserveConversation(ConversationState.ORDER_PLACED, context, unavailableMessage);
+    }
+
     const currentDraft = orderDraftFromOrder(order);
     const fallback = fallbackPendingOrderUpdate(message, order, context.menuItems);
     const extraction = await extractOrderInfo(message, currentDraft, context.menuItems, context.restaurantName);
@@ -1060,6 +1146,15 @@ export async function processMessage(
       return pauseForSwitch('order', enteredFromState, message, context);
     }
 
+    const unavailableMessage = unavailableVariantMessage(message, context.menuItems);
+    if (unavailableMessage) {
+      return preserveConversation(
+        enteredFromState === ConversationState.CONFIRMING ? ConversationState.CONFIRMING : ConversationState.TAKING_ORDER,
+        context,
+        unavailableMessage,
+      );
+    }
+
     const extraction = await extractOrderInfo(message, currentDraft, context.menuItems, context.restaurantName);
 
     if (extraction === null) {
@@ -1254,6 +1349,19 @@ export async function processMessage(
       // TODO el resultado en vez de mostrar un pedido parcial como si fuera
       // completo -- mejor pasarle la posta a la IA (mas abajo) que perder un
       // item en silencio en el primer contacto.
+      const unavailableMessage = unavailableVariantMessage(message, context.menuItems);
+      if (unavailableMessage) {
+        return {
+          newState: ConversationState.TAKING_ORDER,
+          responseMessage: unavailableMessage,
+          sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
+          pendingOrder: null,
+          reservationDraft: null,
+          orderDraft: null,
+          pendingSwitch: null,
+        };
+      }
+
       const parsedItems = parseOrderText(stripGreetingPrefix(message), context.menuItems, undefined, true);
       if (parsedItems) {
         const draft: OrderDraft = { items: parsedItems.map((entry) => ({ menu_item_id: entry.menuItem.id, quantity: entry.quantity })) };

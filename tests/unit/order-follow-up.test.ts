@@ -55,6 +55,26 @@ const menuItems: MenuItem[] = [
     available: true,
     created_at: now,
   },
+  {
+    id: 5,
+    tenant_id: 1,
+    name: 'Pupusa de Queso',
+    description: null,
+    price: 1.75,
+    category: 'comida',
+    available: true,
+    created_at: now,
+  },
+  {
+    id: 6,
+    tenant_id: 1,
+    name: 'Pupusa de Frijol',
+    description: null,
+    price: 1.5,
+    category: 'comida',
+    available: true,
+    created_at: now,
+  },
 ];
 
 const baseConversation: Conversation = {
@@ -137,6 +157,20 @@ describe('seguimiento y cambios despues de crear un pedido', () => {
     expect(result.sideEffects.some((effect) => effect.type === 'UPDATE_ORDER')).toBe(false);
     expect(result.responseMessage).toMatch(/sigue pendiente/i);
     expect(result.responseMessage).toMatch(/realizar modificaciones/i);
+  });
+
+  it('ofrece alternativas cuando la variante solicitada no está disponible', async () => {
+    const result = await processMessage(
+      ConversationState.ORDER_PLACED,
+      'agrega 2 pupusas de ayote',
+      contextWith(pendingOrder()),
+    );
+
+    expect(result.newState).toBe(ConversationState.ORDER_PLACED);
+    expect(result.sideEffects.some((effect) => effect.type === 'UPDATE_ORDER')).toBe(false);
+    expect(result.responseMessage).toMatch(/actualmente no contamos con ayote/i);
+    expect(result.responseMessage).toMatch(/pupusa de queso|pupusa de frijol/i);
+    expect(result.responseMessage).toMatch(/cambiarla/i);
   });
 
   it.each(['agrega 2 pupusas', 'coloque 2 pupusas'])('corrige una cantidad menor devuelta por IA usando el numero explicito del mensaje: %s', async (message) => {

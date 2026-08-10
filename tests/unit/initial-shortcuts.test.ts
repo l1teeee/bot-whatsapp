@@ -23,6 +23,8 @@ const timeZone = 'America/Mexico_City';
 const menuItems: MenuItem[] = [
   { id: 1, tenant_id: 1, name: 'Horchata', description: null, price: 1.5, category: 'bebida', available: true, created_at: now },
   { id: 2, tenant_id: 1, name: 'Pupusa', description: null, price: 1, category: 'comida', available: true, created_at: now },
+  { id: 3, tenant_id: 1, name: 'Pupusa de Queso', description: null, price: 1.25, category: 'comida', available: true, created_at: now },
+  { id: 4, tenant_id: 1, name: 'Pupusa de Frijol', description: null, price: 1.25, category: 'comida', available: true, created_at: now },
 ];
 
 const baseConversation: Conversation = {
@@ -120,6 +122,17 @@ describe('Saludo mezclado con pedido en el primer mensaje (INITIAL)', () => {
     expect(result.responseMessage).toContain('3x Horchata');
     expect(result.responseMessage).toContain('3x Pupusa');
     expect(result.responseMessage).toMatch(/confirmas que est[aá] todo bien/i);
+  });
+
+  it('ofrece pupusas disponibles cuando se solicita una variante que no está en el menú', async () => {
+    const result = await processMessage(ConversationState.INITIAL, 'quiero 2 pupusas de ayote', contextWith());
+
+    expect(result.newState).toBe(ConversationState.TAKING_ORDER);
+    expect(result.responseMessage).toMatch(/actualmente no contamos con ayote/i);
+    expect(result.responseMessage).toMatch(/Pupusa de Queso/);
+    expect(result.responseMessage).toMatch(/cambiarla/i);
+    expect(mockedRoute).not.toHaveBeenCalled();
+    expect(mockedExtract).not.toHaveBeenCalled();
   });
 
   it('si la IA no extrae nada de un mensaje "order", cae al mensaje generico con el menu', async () => {

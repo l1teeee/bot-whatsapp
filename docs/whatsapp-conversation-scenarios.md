@@ -177,6 +177,16 @@ Respuesta:
 
 Persistencia: `TAKING_ORDER`, sin borrar un pedido válido ya existente.
 
+Si se reconoce la familia del producto pero no la variante solicitada, no se
+responde únicamente que no está disponible. Por ejemplo, ante `pupusa de
+ayote`, buscar las opciones disponibles de la familia y responder:
+
+> ¡Gracias por avisarme! 😊 Actualmente no contamos con ayote en esa
+> preparación. Pero sí tenemos estas opciones de pupusas: Pupusa de Queso,
+> Pupusa de Frijol. ¿Querés cambiarla por alguna de estas?
+
+No se agrega el producto solicitado hasta que el cliente elija una alternativa.
+
 ### 4.6 Ver menú directamente
 
 Mensajes: `menu`, `menú`, `carta`, `qué tienen`, `precios`, `quiero ver opciones`.
@@ -486,8 +496,11 @@ Flujo controlado:
 6. Responder que el equipo verá el cambio y mantener `ORDER_PLACED`.
 
 Si el producto no existe o dejó de estar disponible, no modificar nada y
-mostrar una alternativa del menú. Si el mensaje no trae producto (“quiero
-agregar algo más”), pedir el detalle sin llamar al cambio de base de datos.
+mostrar una alternativa del menú. Si se reconoce una variante no disponible
+(por ejemplo, `pupusa de ayote`), mencionar el ingrediente o variante faltante,
+listar otras opciones de la misma familia y preguntar si desea cambiarla. Si el
+mensaje no trae producto (“quiero agregar algo más”), pedir el detalle sin
+llamar al cambio de base de datos.
 
 ### 7.7 Quitar o cambiar productos
 
