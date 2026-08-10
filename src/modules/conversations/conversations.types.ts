@@ -18,6 +18,7 @@ export interface ReservationDraft {
   reserved_at?: string;
   party_size?: number;
   customer_name?: string;
+  special_requests?: string;
 }
 
 export interface Conversation {

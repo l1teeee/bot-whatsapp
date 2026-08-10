@@ -45,6 +45,11 @@ const envSchema = z.object({
     .string()
     .url()
     .default('https://backend-production-ed49.up.railway.app/api/integrations/google/callback'),
+
+  // OpenAI: opcional. Sin ella, el flujo de reservas cae al parser por regex
+  // (fecha/personas/nombre uno a la vez) pero el backend funciona igual.
+  OPENAI_API_KEY: z.string().min(1).optional(),
+  OPENAI_MODEL: z.string().min(1).default('gpt-4o-mini'),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -62,6 +67,10 @@ export const env = {
 
 export function isGoogleConfigured(): boolean {
   return !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
+}
+
+export function isOpenAiConfigured(): boolean {
+  return !!env.OPENAI_API_KEY;
 }
 
 export type Env = typeof env;

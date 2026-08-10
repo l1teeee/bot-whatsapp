@@ -73,6 +73,7 @@ async function runSideEffects(tenant: Tenant, sideEffects: SideEffect[]): Promis
           party_size: sideEffect.draft.party_size || 1,
           reserved_at: sideEffect.draft.reserved_at ? new Date(sideEffect.draft.reserved_at) : new Date(),
           source: 'whatsapp',
+          notes: sideEffect.draft.special_requests,
         });
         createdReservationId = reservation.id;
         break;
@@ -118,7 +119,7 @@ export async function processIncomingMessage(
     now,
   };
 
-  const result = processMessage(conversation.state, messageContent, context);
+  const result = await processMessage(conversation.state, messageContent, context);
 
   // users.phone_number es referenciada por FK desde conversations y orders:
   // el UPSERT_USER debe ejecutarse antes de escribir la conversation o la orden.

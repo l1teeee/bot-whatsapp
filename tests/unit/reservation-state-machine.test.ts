@@ -1,3 +1,5 @@
+import './test-env-setup';
+
 import { describe, it, expect, beforeEach } from 'vitest';
 import { processMessage, RESERVATION_ID_PLACEHOLDER } from '../../src/modules/conversations/state-machine';
 import { ConversationState, type ConversationContext, type Conversation } from '../../src/modules/conversations/conversations.types';
@@ -53,24 +55,24 @@ describe('Reservation State Machine: casos que no cubrian los tests originales',
     'hacer una reservacion',
     'reserva para 4',
     'quisiera reservar para el viernes',
-  ])('detecta intencion de reserva sin la palabra mesa: %s', (message) => {
-    const result = processMessage(ConversationState.INITIAL, message, contextWith());
+  ])('detecta intencion de reserva sin la palabra mesa: %s', async (message) => {
+    const result = await processMessage(ConversationState.INITIAL, message, contextWith());
     expect(result.newState).toBe(ConversationState.RESERVATION_DATE);
   });
 
-  it('sigue mandando al flujo de pedido un mensaje normal', () => {
-    const result = processMessage(ConversationState.INITIAL, 'Hola buenas', contextWith());
+  it('sigue mandando al flujo de pedido un mensaje normal', async () => {
+    const result = await processMessage(ConversationState.INITIAL, 'Hola buenas', contextWith());
     expect(result.newState).toBe(ConversationState.MENU_SENT);
   });
 
-  it('no crea la reserva si el borrador quedo con una fecha ya pasada', () => {
+  it('no crea la reserva si el borrador quedo con una fecha ya pasada', async () => {
     const draft = {
       reserved_at: '2025-08-15T02:00:00.000Z', // anterior a `now`
       party_size: 4,
       customer_name: 'Ana',
     };
 
-    const result = processMessage(
+    const result = await processMessage(
       ConversationState.RESERVATION_CONFIRM,
       'si',
       contextWith({ reservationDraft: draft }),
@@ -81,14 +83,14 @@ describe('Reservation State Machine: casos que no cubrian los tests originales',
     expect(result.reservationDraft).toBeNull();
   });
 
-  it('crea la reserva cuando el borrador sigue siendo futuro', () => {
+  it('crea la reserva cuando el borrador sigue siendo futuro', async () => {
     const draft = {
       reserved_at: '2025-08-16T02:00:00.000Z',
       party_size: 4,
       customer_name: 'Ana',
     };
 
-    const result = processMessage(
+    const result = await processMessage(
       ConversationState.RESERVATION_CONFIRM,
       'si',
       contextWith({ reservationDraft: draft }),
@@ -102,7 +104,7 @@ describe('Reservation State Machine: casos que no cubrian los tests originales',
 
 describe('Reservation State Machine', () => {
   describe('INITIAL state', () => {
-    it('transitions to RESERVATION_DATE on reservation keyword', () => {
+    it('transitions to RESERVATION_DATE on reservation keyword', async () => {
       const context: ConversationContext = {
         conversation: baseConversation,
         menuItems,
@@ -114,7 +116,7 @@ describe('Reservation State Machine', () => {
         now,
       };
 
-      const result = processMessage(ConversationState.INITIAL, 'quiero reservar una mesa', context);
+      const result = await processMessage(ConversationState.INITIAL, 'quiero reservar una mesa', context);
 
       expect(result.newState).toBe(ConversationState.RESERVATION_DATE);
       expect(result.responseMessage).toContain('dia');
@@ -122,7 +124,7 @@ describe('Reservation State Machine', () => {
       expect(result.reservationDraft).toEqual({});
     });
 
-    it('detects "apartar" keyword', () => {
+    it('detects "apartar" keyword', async () => {
       const context: ConversationContext = {
         conversation: baseConversation,
         menuItems,
@@ -134,11 +136,11 @@ describe('Reservation State Machine', () => {
         now,
       };
 
-      const result = processMessage(ConversationState.INITIAL, 'quiero apartar una mesa', context);
+      const result = await processMessage(ConversationState.INITIAL, 'quiero apartar una mesa', context);
       expect(result.newState).toBe(ConversationState.RESERVATION_DATE);
     });
 
-    it('detects "mesa" keyword', () => {
+    it('detects "mesa" keyword', async () => {
       const context: ConversationContext = {
         conversation: baseConversation,
         menuItems,
@@ -150,11 +152,11 @@ describe('Reservation State Machine', () => {
         now,
       };
 
-      const result = processMessage(ConversationState.INITIAL, 'necesito una mesa', context);
+      const result = await processMessage(ConversationState.INITIAL, 'necesito una mesa', context);
       expect(result.newState).toBe(ConversationState.RESERVATION_DATE);
     });
 
-    it('transitions to MENU_SENT for non-reservation messages', () => {
+    it('transitions to MENU_SENT for non-reservation messages', async () => {
       const context: ConversationContext = {
         conversation: baseConversation,
         menuItems,
@@ -166,7 +168,7 @@ describe('Reservation State Machine', () => {
         now,
       };
 
-      const result = processMessage(ConversationState.INITIAL, 'Hola', context);
+      const result = await processMessage(ConversationState.INITIAL, 'Hola', context);
       expect(result.newState).toBe(ConversationState.MENU_SENT);
     });
   });
@@ -187,26 +189,26 @@ describe('Reservation State Machine', () => {
       };
     });
 
-    it('transitions to RESERVATION_PARTY on valid date', () => {
-      const result = processMessage(ConversationState.RESERVATION_DATE, 'manana a las 20:00', context);
+    it('transitions to RESERVATION_PARTY on valid date', async () => {
+      const result = await processMessage(ConversationState.RESERVATION_DATE, 'manana a las 20:00', context);
       expect(result.newState).toBe(ConversationState.RESERVATION_PARTY);
       expect(result.reservationDraft?.reserved_at).toBeDefined();
     });
 
-    it('stays in RESERVATION_DATE on invalid date', () => {
-      const result = processMessage(ConversationState.RESERVATION_DATE, 'foo bar', context);
+    it('stays in RESERVATION_DATE on invalid date', async () => {
+      const result = await processMessage(ConversationState.RESERVATION_DATE, 'foo bar', context);
       expect(result.newState).toBe(ConversationState.RESERVATION_DATE);
       expect(result.responseMessage).toContain('No pude entender');
     });
 
-    it('exits to INITIAL on cancel', () => {
-      const result = processMessage(ConversationState.RESERVATION_DATE, 'cancelar', context);
+    it('exits to INITIAL on cancel', async () => {
+      const result = await processMessage(ConversationState.RESERVATION_DATE, 'cancelar', context);
       expect(result.newState).toBe(ConversationState.INITIAL);
       expect(result.reservationDraft).toBeNull();
     });
 
-    it('exits to INITIAL on salir', () => {
-      const result = processMessage(ConversationState.RESERVATION_DATE, 'salir', context);
+    it('exits to INITIAL on salir', async () => {
+      const result = await processMessage(ConversationState.RESERVATION_DATE, 'salir', context);
       expect(result.newState).toBe(ConversationState.INITIAL);
     });
   });
@@ -227,30 +229,30 @@ describe('Reservation State Machine', () => {
       };
     });
 
-    it('transitions to RESERVATION_NAME on valid number', () => {
-      const result = processMessage(ConversationState.RESERVATION_PARTY, '4', context);
+    it('transitions to RESERVATION_NAME on valid number', async () => {
+      const result = await processMessage(ConversationState.RESERVATION_PARTY, '4', context);
       expect(result.newState).toBe(ConversationState.RESERVATION_NAME);
       expect(result.reservationDraft?.party_size).toBe(4);
     });
 
-    it('accepts word numbers', () => {
-      const result = processMessage(ConversationState.RESERVATION_PARTY, 'cuatro', context);
+    it('accepts word numbers', async () => {
+      const result = await processMessage(ConversationState.RESERVATION_PARTY, 'cuatro', context);
       expect(result.newState).toBe(ConversationState.RESERVATION_NAME);
       expect(result.reservationDraft?.party_size).toBe(4);
     });
 
-    it('stays on invalid number', () => {
-      const result = processMessage(ConversationState.RESERVATION_PARTY, 'invalid', context);
+    it('stays on invalid number', async () => {
+      const result = await processMessage(ConversationState.RESERVATION_PARTY, 'invalid', context);
       expect(result.newState).toBe(ConversationState.RESERVATION_PARTY);
     });
 
-    it('rejects out-of-range numbers', () => {
-      const result = processMessage(ConversationState.RESERVATION_PARTY, '25', context);
+    it('rejects out-of-range numbers', async () => {
+      const result = await processMessage(ConversationState.RESERVATION_PARTY, '25', context);
       expect(result.newState).toBe(ConversationState.RESERVATION_PARTY);
     });
 
-    it('exits to INITIAL on cancel', () => {
-      const result = processMessage(ConversationState.RESERVATION_PARTY, 'cancelar', context);
+    it('exits to INITIAL on cancel', async () => {
+      const result = await processMessage(ConversationState.RESERVATION_PARTY, 'cancelar', context);
       expect(result.newState).toBe(ConversationState.INITIAL);
     });
   });
@@ -274,26 +276,26 @@ describe('Reservation State Machine', () => {
       };
     });
 
-    it('transitions to RESERVATION_CONFIRM on valid name', () => {
-      const result = processMessage(ConversationState.RESERVATION_NAME, 'Juan Perez', context);
+    it('transitions to RESERVATION_CONFIRM on valid name', async () => {
+      const result = await processMessage(ConversationState.RESERVATION_NAME, 'Juan Perez', context);
       expect(result.newState).toBe(ConversationState.RESERVATION_CONFIRM);
       expect(result.reservationDraft?.customer_name).toBe('Juan Perez');
       expect(result.responseMessage).toContain('Resumen');
     });
 
-    it('rejects too short name', () => {
-      const result = processMessage(ConversationState.RESERVATION_NAME, 'J', context);
+    it('rejects too short name', async () => {
+      const result = await processMessage(ConversationState.RESERVATION_NAME, 'J', context);
       expect(result.newState).toBe(ConversationState.RESERVATION_NAME);
     });
 
-    it('rejects too long name', () => {
+    it('rejects too long name', async () => {
       const longName = 'a'.repeat(81);
-      const result = processMessage(ConversationState.RESERVATION_NAME, longName, context);
+      const result = await processMessage(ConversationState.RESERVATION_NAME, longName, context);
       expect(result.newState).toBe(ConversationState.RESERVATION_NAME);
     });
 
-    it('exits to INITIAL on cancel', () => {
-      const result = processMessage(ConversationState.RESERVATION_NAME, 'cancelar', context);
+    it('exits to INITIAL on cancel', async () => {
+      const result = await processMessage(ConversationState.RESERVATION_NAME, 'cancelar', context);
       expect(result.newState).toBe(ConversationState.INITIAL);
     });
   });
@@ -318,8 +320,8 @@ describe('Reservation State Machine', () => {
       };
     });
 
-    it('creates reservation on confirmation', () => {
-      const result = processMessage(ConversationState.RESERVATION_CONFIRM, 'si', context);
+    it('creates reservation on confirmation', async () => {
+      const result = await processMessage(ConversationState.RESERVATION_CONFIRM, 'si', context);
       expect(result.newState).toBe(ConversationState.RESERVATION_PLACED);
       expect(result.sideEffects).toHaveLength(1);
       expect(result.sideEffects[0]!.type).toBe('CREATE_RESERVATION');
@@ -327,26 +329,26 @@ describe('Reservation State Machine', () => {
       expect(result.reservationDraft).toBeNull();
     });
 
-    it('returns to RESERVATION_DATE on rejection', () => {
-      const result = processMessage(ConversationState.RESERVATION_CONFIRM, 'no', context);
+    it('returns to RESERVATION_DATE on rejection', async () => {
+      const result = await processMessage(ConversationState.RESERVATION_CONFIRM, 'no', context);
       expect(result.newState).toBe(ConversationState.RESERVATION_DATE);
       expect(result.reservationDraft).toBeNull();
     });
 
-    it('stays on invalid response', () => {
-      const result = processMessage(ConversationState.RESERVATION_CONFIRM, 'maybe', context);
+    it('stays on invalid response', async () => {
+      const result = await processMessage(ConversationState.RESERVATION_CONFIRM, 'maybe', context);
       expect(result.newState).toBe(ConversationState.RESERVATION_CONFIRM);
       expect(result.responseMessage).toContain('si');
     });
 
-    it('exits to INITIAL on cancel', () => {
-      const result = processMessage(ConversationState.RESERVATION_CONFIRM, 'cancelar', context);
+    it('exits to INITIAL on cancel', async () => {
+      const result = await processMessage(ConversationState.RESERVATION_CONFIRM, 'cancelar', context);
       expect(result.newState).toBe(ConversationState.INITIAL);
     });
   });
 
   describe('RESERVATION_PLACED state', () => {
-    it('transitions to INITIAL on any message', () => {
+    it('transitions to INITIAL on any message', async () => {
       const context: ConversationContext = {
         conversation: { ...baseConversation, state: ConversationState.RESERVATION_PLACED },
         menuItems,
@@ -358,7 +360,7 @@ describe('Reservation State Machine', () => {
         now,
       };
 
-      const result = processMessage(ConversationState.RESERVATION_PLACED, 'Gracias', context);
+      const result = await processMessage(ConversationState.RESERVATION_PLACED, 'Gracias', context);
       expect(result.newState).toBe(ConversationState.INITIAL);
     });
   });

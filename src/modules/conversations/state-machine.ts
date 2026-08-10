@@ -1,6 +1,7 @@
 import { parseOrderText, type ParsedItem, SPANISH_NUMBER_WORDS } from '../../shared/utils/order-parser';
 import { parseReservationDateTime, formatReservationDateTime } from '../../shared/utils/reservation-parser';
-import { ConversationState, type ConversationContext, type StateMachineResult } from './conversations.types';
+import { extractReservationInfo } from '../integrations/openai/reservation-extractor';
+import { ConversationState, type ConversationContext, type ReservationDraft, type StateMachineResult } from './conversations.types';
 
 export const ORDER_ID_PLACEHOLDER = '{{ORDER_ID}}';
 export const RESERVATION_ID_PLACEHOLDER = '{{RESERVATION_ID}}';
@@ -15,12 +16,165 @@ function buildOrderSummary(items: ParsedItem[]): string {
   return `${lines.join('\n')}\n\nTotal: $${total.toFixed(2)}`;
 }
 
-export function processMessage(
+function exitToInitial(): StateMachineResult {
+  return {
+    newState: ConversationState.INITIAL,
+    responseMessage: 'Sin problema, vuelve cuando quieras.',
+    sideEffects: [],
+    pendingOrder: null,
+    reservationDraft: null,
+  };
+}
+
+function fieldPromptFor(state: ConversationState): string {
+  switch (state) {
+    case ConversationState.RESERVATION_DATE:
+      return 'Que dia y hora prefieres? (ej: "manana a las 8", "viernes 20/8 a las 20:30")';
+    case ConversationState.RESERVATION_PARTY:
+      return 'Cuantas personas seran? (1 a 20)';
+    case ConversationState.RESERVATION_NAME:
+    default:
+      return 'A que nombre hacemos la reserva?';
+  }
+}
+
+function nextMissingField(draft: ReservationDraft): ConversationState | null {
+  if (!draft.reserved_at) return ConversationState.RESERVATION_DATE;
+  if (!draft.party_size) return ConversationState.RESERVATION_PARTY;
+  if (!draft.customer_name) return ConversationState.RESERVATION_NAME;
+  return null;
+}
+
+// Punto unico donde se decide el siguiente paso una vez fusionados los campos
+// (via IA o via el fallback por regex): si falta algo se repregunta ese campo
+// solo, si no se arma el resumen. Asi ambas rutas de extraccion comparten el
+// mismo criterio de "que falta" y el resumen queda igual sea cual sea el
+// origen de los datos.
+function buildReservationStep(draft: ReservationDraft, context: ConversationContext): StateMachineResult {
+  const missing = nextMissingField(draft);
+
+  if (missing !== null) {
+    return {
+      newState: missing,
+      responseMessage: fieldPromptFor(missing),
+      sideEffects: [],
+      pendingOrder: null,
+      reservationDraft: draft,
+    };
+  }
+
+  const reservedDate = draft.reserved_at ? new Date(draft.reserved_at) : null;
+  const formattedDate = reservedDate ? formatReservationDateTime(reservedDate, context.tenantTimeZone) : '';
+  const notesLine = draft.special_requests ? `\n- Nota: ${draft.special_requests}` : '';
+
+  return {
+    newState: ConversationState.RESERVATION_CONFIRM,
+    responseMessage: `Resumen:\n- Fecha: ${formattedDate}\n- Personas: ${draft.party_size}\n- Nombre: ${draft.customer_name}${notesLine}\n\nConfirmas? (si/no)`,
+    sideEffects: [],
+    pendingOrder: null,
+    reservationDraft: draft,
+  };
+}
+
+export async function processMessage(
   currentState: ConversationState,
   message: string,
   context: ConversationContext,
-): StateMachineResult {
+): Promise<StateMachineResult> {
   const normalizedMessage = message.trim().toLowerCase();
+
+  async function collectReservationInfo(enteredFromState: ConversationState): Promise<StateMachineResult> {
+    if (EXIT_REGEX.test(normalizedMessage)) {
+      return exitToInitial();
+    }
+
+    const currentDraft: ReservationDraft = context.reservationDraft ?? {};
+    const extraction = await extractReservationInfo(message, currentDraft, context.now, context.tenantTimeZone);
+
+    if (extraction === null) {
+      if (enteredFromState === ConversationState.RESERVATION_DATE) {
+        const parsedDate = parseReservationDateTime(message, context.now, context.tenantTimeZone);
+        if (!parsedDate) {
+          return {
+            newState: ConversationState.RESERVATION_DATE,
+            responseMessage: 'No pude entender la fecha. Por favor intenta con: "manana a las 8", "viernes 20/8 a las 20:30", "hoy a las 14.30".',
+            sideEffects: [],
+            pendingOrder: null,
+            reservationDraft: currentDraft,
+          };
+        }
+        return buildReservationStep({ ...currentDraft, reserved_at: parsedDate.toISOString() }, context);
+      }
+
+      if (enteredFromState === ConversationState.RESERVATION_PARTY) {
+        const trimmed = normalizedMessage.trim();
+        const digit = parseInt(trimmed, 10);
+        const wordMatch = Object.entries(SPANISH_NUMBER_WORDS).find(([word]) => normalizedMessage.startsWith(word));
+        const partySize = !isNaN(digit) && digit >= 1 && digit <= 20 ? digit : wordMatch ? wordMatch[1] : null;
+
+        if (partySize === null || partySize < 1 || partySize > 20) {
+          return {
+            newState: ConversationState.RESERVATION_PARTY,
+            responseMessage: 'Por favor responde un numero entre 1 y 20. (ej: "4" o "cuatro")',
+            sideEffects: [],
+            pendingOrder: null,
+            reservationDraft: currentDraft,
+          };
+        }
+        return buildReservationStep({ ...currentDraft, party_size: partySize }, context);
+      }
+
+      if (enteredFromState === ConversationState.RESERVATION_NAME) {
+        const name = message.trim();
+        if (name.length < 2 || name.length > 80) {
+          return {
+            newState: ConversationState.RESERVATION_NAME,
+            responseMessage: 'El nombre debe tener entre 2 y 80 caracteres. Por favor intenta de nuevo.',
+            sideEffects: [],
+            pendingOrder: null,
+            reservationDraft: currentDraft,
+          };
+        }
+        return buildReservationStep({ ...currentDraft, customer_name: name }, context);
+      }
+
+      if (enteredFromState === ConversationState.RESERVATION_CONFIRM) {
+        return {
+          newState: ConversationState.RESERVATION_CONFIRM,
+          responseMessage: 'Por favor responde "si" para confirmar o "no" para modificar tu reserva.',
+          sideEffects: [],
+          pendingOrder: null,
+          reservationDraft: currentDraft,
+        };
+      }
+
+      // enteredFromState === INITIAL: sin IA no se intenta leer fecha/personas/
+      // nombre del mensaje que disparo la reserva, igual que en el flujo original.
+      return buildReservationStep(currentDraft, context);
+    }
+
+    const draft: ReservationDraft = { ...currentDraft };
+
+    if (extraction.reserved_at) {
+      const parsedDate = new Date(extraction.reserved_at);
+      if (parsedDate > context.now) {
+        draft.reserved_at = extraction.reserved_at;
+      }
+    }
+    if (extraction.party_size) {
+      draft.party_size = extraction.party_size;
+    }
+    if (extraction.customer_name) {
+      draft.customer_name = extraction.customer_name;
+    }
+    if (extraction.special_requests) {
+      draft.special_requests = draft.special_requests
+        ? `${draft.special_requests}; ${extraction.special_requests}`
+        : extraction.special_requests;
+    }
+
+    return buildReservationStep(draft, context);
+  }
 
   switch (currentState) {
     case ConversationState.INITIAL: {
@@ -29,12 +183,10 @@ export function processMessage(
       const isReservation = /\b(reserv|apartar|mesa)/i.test(message);
 
       if (isReservation) {
+        const result = await collectReservationInfo(ConversationState.INITIAL);
         return {
-          newState: ConversationState.RESERVATION_DATE,
-          responseMessage: 'Perfecto, te ayudamos a hacer la reserva. Que dia y hora prefieres? (ej: "manana a las 8", "viernes 20/8 a las 20:30")',
-          sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
-          pendingOrder: null,
-          reservationDraft: {},
+          ...result,
+          sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }, ...result.sideEffects],
         };
       }
 
@@ -128,126 +280,15 @@ export function processMessage(
       };
     }
 
-    case ConversationState.RESERVATION_DATE: {
-      if (EXIT_REGEX.test(normalizedMessage)) {
-        return {
-          newState: ConversationState.INITIAL,
-          responseMessage: 'Sin problema, vuelve cuando quieras.',
-          sideEffects: [],
-          pendingOrder: null,
-          reservationDraft: null,
-        };
-      }
-
-      const parsedDate = parseReservationDateTime(message, context.now, context.tenantTimeZone);
-      if (!parsedDate) {
-        return {
-          newState: ConversationState.RESERVATION_DATE,
-          responseMessage: 'No pude entender la fecha. Por favor intenta con: "manana a las 8", "viernes 20/8 a las 20:30", "hoy a las 14.30".',
-          sideEffects: [],
-          pendingOrder: null,
-          reservationDraft: context.reservationDraft,
-        };
-      }
-
-      return {
-        newState: ConversationState.RESERVATION_PARTY,
-        responseMessage: 'Cuantas personas seran? (1 a 20)',
-        sideEffects: [],
-        pendingOrder: null,
-        reservationDraft: {
-          ...context.reservationDraft,
-          reserved_at: parsedDate.toISOString(),
-        },
-      };
-    }
-
-    case ConversationState.RESERVATION_PARTY: {
-      if (EXIT_REGEX.test(normalizedMessage)) {
-        return {
-          newState: ConversationState.INITIAL,
-          responseMessage: 'Sin problema, vuelve cuando quieras.',
-          sideEffects: [],
-          pendingOrder: null,
-          reservationDraft: null,
-        };
-      }
-
-      const trimmed = normalizedMessage.trim();
-      const digit = parseInt(trimmed, 10);
-      const wordMatch = Object.entries(SPANISH_NUMBER_WORDS).find(([word]) => normalizedMessage.startsWith(word));
-      const partySize = !isNaN(digit) && digit >= 1 && digit <= 20 ? digit : wordMatch ? wordMatch[1] : null;
-
-      if (partySize === null || partySize < 1 || partySize > 20) {
-        return {
-          newState: ConversationState.RESERVATION_PARTY,
-          responseMessage: 'Por favor responde un numero entre 1 y 20. (ej: "4" o "cuatro")',
-          sideEffects: [],
-          pendingOrder: null,
-          reservationDraft: context.reservationDraft,
-        };
-      }
-
-      return {
-        newState: ConversationState.RESERVATION_NAME,
-        responseMessage: 'A que nombre hacemos la reserva?',
-        sideEffects: [],
-        pendingOrder: null,
-        reservationDraft: {
-          ...context.reservationDraft,
-          party_size: partySize,
-        },
-      };
-    }
-
+    case ConversationState.RESERVATION_DATE:
+    case ConversationState.RESERVATION_PARTY:
     case ConversationState.RESERVATION_NAME: {
-      if (EXIT_REGEX.test(normalizedMessage)) {
-        return {
-          newState: ConversationState.INITIAL,
-          responseMessage: 'Sin problema, vuelve cuando quieras.',
-          sideEffects: [],
-          pendingOrder: null,
-          reservationDraft: null,
-        };
-      }
-
-      const name = message.trim();
-      if (name.length < 2 || name.length > 80) {
-        return {
-          newState: ConversationState.RESERVATION_NAME,
-          responseMessage: 'El nombre debe tener entre 2 y 80 caracteres. Por favor intenta de nuevo.',
-          sideEffects: [],
-          pendingOrder: null,
-          reservationDraft: context.reservationDraft,
-        };
-      }
-
-      const draft = {
-        ...context.reservationDraft,
-        customer_name: name,
-      };
-
-      const reservedDate = draft.reserved_at ? new Date(draft.reserved_at) : null;
-      const formattedDate = reservedDate ? formatReservationDateTime(reservedDate, context.tenantTimeZone) : '';
-
-      return {
-        newState: ConversationState.RESERVATION_CONFIRM,
-        responseMessage: `Resumen:\n- Fecha: ${formattedDate}\n- Personas: ${draft.party_size}\n- Nombre: ${draft.customer_name}\n\nConfirmas? (si/no)`,
-        sideEffects: [],
-        pendingOrder: null,
-        reservationDraft: draft,
-      };
+      return collectReservationInfo(currentState);
     }
 
     case ConversationState.RESERVATION_CONFIRM: {
       if (EXIT_REGEX.test(normalizedMessage)) {
-        return {
-          newState: ConversationState.INITIAL,
-          responseMessage: 'Sin problema, vuelve cuando quieras.',
-          sideEffects: [],
-          pendingOrder: null,
-          reservationDraft: null,
-        };
+        return exitToInitial();
       }
 
       const isConfirmation = CONFIRMATION_REGEX.test(normalizedMessage);
@@ -292,13 +333,10 @@ export function processMessage(
         };
       }
 
-      return {
-        newState: ConversationState.RESERVATION_CONFIRM,
-        responseMessage: 'Por favor responde "si" para confirmar o "no" para modificar tu reserva.',
-        sideEffects: [],
-        pendingOrder: null,
-        reservationDraft: context.reservationDraft,
-      };
+      // Ni "si" ni "no": puede ser una correccion de ultimo momento ("cambia a
+      // las 9", "mejor que sean 6"). Se intenta fusionar con IA y se vuelve a
+      // mostrar el resumen antes de repetir la pregunta a secas.
+      return collectReservationInfo(ConversationState.RESERVATION_CONFIRM);
     }
 
     case ConversationState.RESERVATION_PLACED: {
