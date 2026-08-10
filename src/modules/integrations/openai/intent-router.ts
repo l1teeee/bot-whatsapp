@@ -10,7 +10,7 @@ function buildPrompt(message: string, restaurantName: string, menuLink: string |
 
 Clasificas de que trata un mensaje de WhatsApp para decidir a que flujo mandarlo. No tenes el menu completo ni precios aca -- si el mensaje es sobre productos especificos, clasificalo igual "order", el flujo de pedido se encarga del detalle despues.
 
-${menuLink ? `Link del menu (podes mencionarlo si preguntan por el menu): ${menuLink}` : 'No hay link de menu cargado.'}
+${menuLink ? `Link del menu: ${menuLink}. Si preguntan por el menu, respondeles con este link, NUNCA escribas la lista de productos/precios en el texto salvo que el usuario pida explicitamente que se los escribas.` : 'No hay link de menu cargado.'}
 Este restaurante no tiene horario ni direccion cargados en el sistema todavia -- si preguntan por eso, en reply_text decilo explicitamente, no lo inventes.
 
 Respondé UNICAMENTE un JSON con esta forma exacta:
