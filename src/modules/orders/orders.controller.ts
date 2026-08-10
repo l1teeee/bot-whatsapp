@@ -6,7 +6,15 @@ import { actorOf } from '../../plugins/auth.plugin';
 import { sendTextMessage } from '../whatsapp/whatsapp.client';
 import { findTenantById } from '../tenants/tenants.repository';
 import { closeOrderTrackingConversation } from '../conversations/conversations.repository';
-import { listOrders, getOrderWithLogs, updateOrderStatus, setOrderPosition, removeOrder } from './orders.service';
+import {
+  listOrders,
+  getOrderWithLogs,
+  updateOrderStatus,
+  setOrderPosition,
+  removeOrder,
+  getCurrentBusinessDay,
+  closeBusinessDay,
+} from './orders.service';
 import type { OrderStatus } from './orders.types';
 
 const ORDER_STATUS_MESSAGES: Record<OrderStatus, string> = {
@@ -148,4 +156,20 @@ export async function remove(request: FastifyRequest, reply: FastifyReply): Prom
   await removeOrder(actor.tenantId, paramsResult.data.id);
 
   reply.send(apiSuccess({ id: paramsResult.data.id, deleted: true }));
+}
+
+export async function getBusinessDay(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  const actor = actorOf(request);
+  const summary = await getCurrentBusinessDay(actor.tenantId);
+  reply.send(apiSuccess(summary));
+}
+
+// La respuesta se aplana a la misma forma que GET /business-day mas un
+// already_closed: el panel consume un solo tipo BusinessDay para los dos
+// endpoints. Devolver el { kind, summary } crudo del servicio obligaria al
+// cliente a desanidar y dejaria el contador y el badge vacios.
+export async function closeBusinessDayHandler(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  const actor = actorOf(request);
+  const result = await closeBusinessDay(actor.tenantId, actor.accountId);
+  reply.send(apiSuccess({ ...result.summary, already_closed: result.kind === 'already_closed' }));
 }

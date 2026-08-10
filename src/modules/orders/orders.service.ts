@@ -1,7 +1,18 @@
 import { AppError } from '../../shared/errors/app-error';
-import type { Order, OrderItem, OrderWithLogs, CreateOrderFromDraftInput, UpdateOrderStatusInput, ListOrdersQuery } from './orders.types';
+import type {
+  Order,
+  OrderItem,
+  OrderWithLogs,
+  CreateOrderFromDraftInput,
+  UpdateOrderStatusInput,
+  ListOrdersQuery,
+  BusinessDaySummary,
+  CloseBusinessDayResult,
+} from './orders.types';
 import { ORDER_STATUS_TRANSITIONS } from './orders.types';
 import { getMenuItemsByIds } from '../menu/menu.service';
+import { findTenantById } from '../tenants/tenants.repository';
+import { resolveBusinessDay, effectiveBusinessDay } from './business-day';
 import {
   insertOrder,
   findOrderById,
@@ -13,6 +24,10 @@ import {
   insertOrderLog,
   updateOrderPosition,
   deleteOrder,
+  findClosedBusinessDays,
+  findBusinessDayClosedAt,
+  countOrdersAndRevenueForBusinessDay,
+  closeBusinessDayRow,
 } from './orders.repository';
 
 export type PendingOrderUpdateResult =
@@ -35,6 +50,18 @@ export function reorderIds(ids: number[], movingId: number, targetIndex: number)
   result.splice(clampedIndex, 0, movingId);
 
   return result;
+}
+
+// La jornada "actual" del tenant: su dia calendario local, salvo que ese dia
+// ya haya sido cerrado manualmente, en cuyo caso las ordenes nuevas pasan a
+// la jornada siguiente. findTenantById trae timezone; si el tenant no existe
+// (no deberia pasar en este flujo) se cae a UTC.
+async function resolveCurrentBusinessDayForTenant(tenantId: number, now: Date): Promise<string> {
+  const tenant = await findTenantById(tenantId);
+  const timezone = tenant?.timezone || 'UTC';
+  const calendarDay = resolveBusinessDay(now, timezone);
+  const closedDays = await findClosedBusinessDays(tenantId);
+  return effectiveBusinessDay(calendarDay, closedDays);
 }
 
 // Resuelve contra menu_items en vivo antes de escribir: ni un bug en la capa
@@ -68,8 +95,9 @@ export async function createOrder(tenantId: number, input: CreateOrderFromDraftI
   }
 
   const total = resolvedItems.reduce((sum, item) => sum + item.quantity * item.unit_price, 0);
+  const businessDay = await resolveCurrentBusinessDayForTenant(tenantId, new Date());
 
-  return insertOrder(tenantId, {
+  return insertOrder(tenantId, businessDay, {
     phone_number: input.phone_number,
     items: resolvedItems,
     total,
@@ -203,4 +231,46 @@ export async function removeOrder(tenantId: number, id: number): Promise<void> {
   }
 
   await deleteOrder(tenantId, id);
+}
+
+/** Jornada en curso, calculada aunque todavia no tenga fila en business_days. */
+export async function getCurrentBusinessDay(tenantId: number): Promise<BusinessDaySummary> {
+  const businessDay = await resolveCurrentBusinessDayForTenant(tenantId, new Date());
+  const { order_count, total_revenue } = await countOrdersAndRevenueForBusinessDay(tenantId, businessDay);
+  const closedAt = await findBusinessDayClosedAt(tenantId, businessDay);
+
+  return {
+    business_day: businessDay,
+    order_count,
+    total_revenue,
+    closed_at: closedAt,
+  };
+}
+
+// No borra ni oculta ordenes: solo marca la jornada como cerrada para que las
+// ordenes nuevas empiecen a numerarse en la jornada siguiente.
+export async function closeBusinessDay(tenantId: number, userId: number): Promise<CloseBusinessDayResult> {
+  const businessDay = await resolveCurrentBusinessDayForTenant(tenantId, new Date());
+  const alreadyClosedAt = await findBusinessDayClosedAt(tenantId, businessDay);
+
+  const { order_count, total_revenue } = await countOrdersAndRevenueForBusinessDay(tenantId, businessDay);
+
+  if (alreadyClosedAt) {
+    return {
+      kind: 'already_closed',
+      summary: { business_day: businessDay, order_count, total_revenue, closed_at: alreadyClosedAt },
+    };
+  }
+
+  const closed = await closeBusinessDayRow(tenantId, businessDay, order_count, total_revenue, userId);
+
+  return {
+    kind: 'closed',
+    summary: {
+      business_day: businessDay,
+      order_count: closed.order_count,
+      total_revenue: closed.total_revenue,
+      closed_at: closed.closed_at,
+    },
+  };
 }

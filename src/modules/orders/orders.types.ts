@@ -23,6 +23,8 @@ export interface Order {
   status: OrderStatus;
   notes: string | null;
   position: number;
+  business_day: string | null;
+  daily_number: number | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -68,3 +70,14 @@ export interface ListOrdersQuery {
 export interface OrderWithLogs extends Order {
   logs: OrderLog[];
 }
+
+export interface BusinessDaySummary {
+  business_day: string;
+  order_count: number;
+  total_revenue: number;
+  closed_at: Date | null;
+}
+
+export type CloseBusinessDayResult =
+  | { kind: 'closed'; summary: BusinessDaySummary }
+  | { kind: 'already_closed'; summary: BusinessDaySummary };
