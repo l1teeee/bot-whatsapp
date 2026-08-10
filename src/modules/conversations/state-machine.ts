@@ -40,6 +40,18 @@ const WELCOME_GREETING = (restaurantName: string): string => `Hola! 👋 Bienven
 // mensaje real por no matchear un saludo.
 const GREETING_REGEX = /^(hola|holaa+|buenas|buen(os)? (dias|dia|tardes|tarde|noches|noche)|hey|que tal|hi|hello)\W*$/i;
 
+// Mismo saludo pero como PREFIJO seguido de mas texto ("Hola quiero...",
+// "Buenas, me da..."). Se usa para limpiar el saludo antes del parseo rapido
+// de productos: sin esto, "Hola quiero 3 horchatas" ensucia el primer
+// segmento y el fuzzy match pierde ese item silenciosamente (el segundo
+// segmento, "3 pupusas", si matchea limpio y parseOrderText devuelve un
+// resultado parcial que parece completo).
+const GREETING_PREFIX_REGEX = /^(hola|holaa+|buenas|buen(os)? (dias|dia|tardes|tarde|noches|noche)|hey|que tal|hi|hello)\W*[,]?\s*/i;
+
+function stripGreetingPrefix(message: string): string {
+  return message.replace(GREETING_PREFIX_REGEX, '').trim();
+}
+
 function threeOptionsList(menuLink: string | null): string {
   const menuOption = menuLink ? `4) Ver el menu 📋: ${menuLink}` : '';
   return [
@@ -488,6 +500,62 @@ export async function processMessage(
 
   switch (currentState) {
     case ConversationState.INITIAL: {
+      // Atajo numerico a la lista de opciones que se le muestra en el saludo
+      // (threeOptionsList). Solo dispara si el mensaje es EXCLUSIVAMENTE el
+      // numero (nada de "quiero 3 hamburguesas", eso sigue como cantidad de
+      // producto mas abajo). Deterministico, sin IA: la lista invita a
+      // responder con un numero y tiene que funcionar de verdad.
+      const optionMatch = message.trim().match(/^([1-4])[.)]?$/);
+      if (optionMatch) {
+        const option = optionMatch[1];
+        if (option === '1') {
+          const menuLinkLine = context.menuLink ? `\n\nPuedes ver el menu completo aqui: ${context.menuLink}` : '';
+          return {
+            newState: ConversationState.TAKING_ORDER,
+            responseMessage: `Dale! Te comparto el menu.${menuLinkLine}\n\nContame que te gustaria pedir (ej: "2 hamburguesas, 1 coca cola").`,
+            sideEffects: [
+              { type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number },
+              { type: 'SEND_MENU', phoneNumber: context.conversation.phone_number, items: context.menuItems },
+            ],
+            pendingOrder: null,
+            reservationDraft: null,
+            orderDraft: null,
+            pendingSwitch: null,
+          };
+        }
+        if (option === '2') {
+          const result = await collectReservationInfo(ConversationState.INITIAL);
+          return {
+            ...result,
+            sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }, ...result.sideEffects],
+          };
+        }
+        if (option === '3') {
+          return {
+            newState: ConversationState.INITIAL,
+            responseMessage: 'Contame que necesitas saber sobre el restaurante.',
+            sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
+            pendingOrder: null,
+            reservationDraft: null,
+            orderDraft: null,
+            pendingSwitch: null,
+          };
+        }
+        // option === '4': ver el menu. Sin link cargado no hay nada que
+        // mostrar, se trata igual que la opcion 1 (arrancar pedido).
+        if (context.menuLink) {
+          return {
+            newState: ConversationState.TAKING_ORDER,
+            responseMessage: `Aca esta el menu: ${context.menuLink}\n\nContame que te gustaria pedir (ej: "2 hamburguesas, 1 coca cola").`,
+            sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
+            pendingOrder: null,
+            reservationDraft: null,
+            orderDraft: null,
+            pendingSwitch: null,
+          };
+        }
+      }
+
       // Sin \b final a proposito: la raiz "reserv" tiene que cazar reservar,
       // reserva y reservacion. Cerrarla con \b solo cazaria la palabra exacta.
       const isReservation = /\b(reserv|apartar|mesa)/i.test(message);
@@ -502,7 +570,15 @@ export async function processMessage(
 
       // Intento gratis: si el primer mensaje ya trae productos identificables,
       // saltar directo a confirmar sin mandar el menu completo ni gastar IA.
-      const parsedItems = parseOrderText(message, context.menuItems);
+      // Se limpia un saludo al inicio antes de parsear -- "Hola quiero 3
+      // horchatas" sin esto ensucia el primer segmento y el fuzzy match
+      // puede perder ese item en silencio (ver GREETING_PREFIX_REGEX).
+      // strict=true: si un segmento no matchea con confianza (ej: "quiero 3
+      // horchatas" con ruido antes del numero baja el score), se descarta
+      // TODO el resultado en vez de mostrar un pedido parcial como si fuera
+      // completo -- mejor pasarle la posta a la IA (mas abajo) que perder un
+      // item en silencio en el primer contacto.
+      const parsedItems = parseOrderText(stripGreetingPrefix(message), context.menuItems, undefined, true);
       if (parsedItems) {
         const draft: OrderDraft = { items: parsedItems.map((entry) => ({ menu_item_id: entry.menuItem.id, quantity: entry.quantity })) };
         const result = buildOrderConfirmStep(draft, context);
@@ -585,10 +661,26 @@ export async function processMessage(
         };
       }
 
-      // routed === null (IA no configurada o caida) o routed.intent === 'order':
-      // comportamiento de siempre, mandar el menu y pasar a TAKING_ORDER.
-      // Texto fijo, no generado por IA: cero costo y cero superficie de
-      // manipulacion en el primer contacto.
+      // routed?.intent === 'order': el mensaje ya tiene pinta de pedido (asi lo
+      // clasifico la IA) pero el regex rapido de arriba no reconocio los
+      // productos con confianza -- tipicamente porque viene mezclado con un
+      // saludo ("Hola quiero 3 horchatas, 3 pupusas"). Antes de resignarse al
+      // mensaje generico, se intenta extraer con IA: si saca algo, se salta
+      // directo al resumen de confirmacion en el mismo mensaje.
+      if (routed?.intent === 'order') {
+        const result = await collectOrderInfo(ConversationState.INITIAL);
+        if (result.pendingOrder && result.pendingOrder.length > 0) {
+          return {
+            ...result,
+            sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }, ...result.sideEffects],
+          };
+        }
+      }
+
+      // routed === null (IA no configurada o caida) o la extraccion de arriba
+      // no encontro productos: comportamiento de siempre, mandar el menu y
+      // pasar a TAKING_ORDER. Texto fijo, no generado por IA: cero costo y
+      // cero superficie de manipulacion en el primer contacto.
       const menuLinkLine = context.menuLink ? `\n\nPuedes ver el menu completo aqui: ${context.menuLink}` : '';
       return {
         newState: ConversationState.TAKING_ORDER,

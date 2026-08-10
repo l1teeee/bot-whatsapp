@@ -140,10 +140,19 @@ export function resolveOrderDraft(
   return { items, droppedCount };
 }
 
+// strict=true: si CUALQUIER segmento no matchea con confianza, se descarta
+// todo el resultado en vez de devolver solo lo que si matcheo. El modo no
+// estricto (default, usado en TAKING_ORDER con el draft ya en curso) ignora
+// segmentos ruidosos porque ahi el costo de un falso negativo es bajo -- el
+// cliente ve el resumen y corrige. Pero en el "intento gratis" del primer
+// mensaje (INITIAL) un resultado parcial se muestra como si fuera completo y
+// el cliente pierde un item sin darse cuenta (ej: "quiero 3 horchatas, 3
+// pupusas" con ruido antes de la cantidad puede matchear solo pupusas).
 export function parseOrderText(
   text: string,
   menuItems: MenuItem[],
   threshold: number = DEFAULT_MATCH_THRESHOLD,
+  strict = false,
 ): ParsedItem[] | null {
   if (!text.trim() || menuItems.length === 0) return null;
 
@@ -162,7 +171,10 @@ export function parseOrderText(
     if (!name.trim()) continue;
 
     const match = findBestMatch(name, menuItems);
-    if (!match || match.score < threshold) continue;
+    if (!match || match.score < threshold) {
+      if (strict) return null;
+      continue;
+    }
 
     confidentMatchCount += 1;
     const existing = matchedByItemId.get(match.item.id);
