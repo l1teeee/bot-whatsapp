@@ -60,9 +60,25 @@ export interface Conversation {
   reservation_draft: ReservationDraft | null;
   order_draft: OrderDraft | null;
   pending_switch: PendingSwitch | null;
+  nudge_sent_at: Date | null;
   created_at: Date;
   updated_at: Date;
 }
+
+// Estados que cuentan como "flujo en curso" para el aviso de inactividad: si
+// el cliente esta en cualquiera de estos y se queda callado, se le pregunta
+// si sigue ahi. INITIAL y los *_PLACED quedan afuera porque no hay nada
+// pendiente que perder.
+export const ACTIVE_FLOW_STATES: readonly ConversationState[] = [
+  ConversationState.MENU_SENT,
+  ConversationState.TAKING_ORDER,
+  ConversationState.CONFIRMING,
+  ConversationState.RESERVATION_DATE,
+  ConversationState.RESERVATION_PARTY,
+  ConversationState.RESERVATION_NAME,
+  ConversationState.RESERVATION_CONFIRM,
+  ConversationState.SWITCH_CONFIRM,
+];
 
 export interface UpsertConversationInput {
   phone_number: string;

@@ -1,7 +1,7 @@
 import { pool } from '../../config/db';
-import { Conversation, ConversationState, OrderDraft, PendingSwitch, UpsertConversationInput } from './conversations.types';
+import { ACTIVE_FLOW_STATES, Conversation, ConversationState, OrderDraft, PendingSwitch, UpsertConversationInput } from './conversations.types';
 
-const COLUMNS = 'id, tenant_id, phone_number, state, last_message, reservation_draft, order_draft, pending_switch, created_at, updated_at';
+const COLUMNS = 'id, tenant_id, phone_number, state, last_message, reservation_draft, order_draft, pending_switch, nudge_sent_at, created_at, updated_at';
 
 function mapRow(row: Record<string, unknown>): Conversation {
   return {
@@ -13,6 +13,7 @@ function mapRow(row: Record<string, unknown>): Conversation {
     reservation_draft: row.reservation_draft as Record<string, unknown> | null,
     order_draft: row.order_draft as OrderDraft | null,
     pending_switch: row.pending_switch as PendingSwitch | null,
+    nudge_sent_at: row.nudge_sent_at as Date | null,
     created_at: row.created_at as Date,
     updated_at: row.updated_at as Date,
   };
@@ -32,8 +33,11 @@ export async function upsertConversation(tenantId: number, input: UpsertConversa
   const orderDraft = input.order_draft !== undefined ? JSON.stringify(input.order_draft) : null;
   const pendingSwitch = input.pending_switch !== undefined ? JSON.stringify(input.pending_switch) : null;
 
+  // nudge_sent_at se resetea a NULL siempre: un mensaje nuevo del cliente
+  // demuestra que sigue ahi, asi que cualquier aviso de inactividad pendiente
+  // deja de aplicar.
   const updateResult = await pool.query(
-    `UPDATE conversations SET state = $2, last_message = $3, reservation_draft = $5, order_draft = $6, pending_switch = $7, updated_at = NOW()
+    `UPDATE conversations SET state = $2, last_message = $3, reservation_draft = $5, order_draft = $6, pending_switch = $7, nudge_sent_at = NULL, updated_at = NOW()
      WHERE tenant_id = $1 AND phone_number = $4
      RETURNING ${COLUMNS}`,
     [tenantId, input.state, input.last_message, input.phone_number, reservationDraft, orderDraft, pendingSwitch],
@@ -50,4 +54,39 @@ export async function upsertConversation(tenantId: number, input: UpsertConversa
     [tenantId, input.phone_number, input.state, input.last_message, reservationDraft, orderDraft, pendingSwitch],
   );
   return mapRow(insertResult.rows[0]);
+}
+
+// Conversaciones a mitad de un flujo, sin actividad hace `staleMinutes`, a
+// las que todavia no se les mando el aviso de inactividad.
+export async function findConversationsNeedingNudge(staleMinutes: number): Promise<Conversation[]> {
+  const result = await pool.query(
+    `SELECT ${COLUMNS} FROM conversations
+     WHERE state = ANY($1) AND nudge_sent_at IS NULL AND updated_at < NOW() - ($2 || ' minutes')::interval`,
+    [ACTIVE_FLOW_STATES, staleMinutes],
+  );
+  return result.rows.map(mapRow);
+}
+
+export async function markNudgeSent(id: number): Promise<void> {
+  await pool.query('UPDATE conversations SET nudge_sent_at = NOW() WHERE id = $1', [id]);
+}
+
+// Conversaciones ya avisadas hace `graceMinutes` y que siguen sin responder:
+// se cierran solas, volviendo a INITIAL y descartando cualquier borrador.
+export async function findConversationsNeedingAutoClose(graceMinutes: number): Promise<Conversation[]> {
+  const result = await pool.query(
+    `SELECT ${COLUMNS} FROM conversations
+     WHERE state = ANY($1) AND nudge_sent_at IS NOT NULL AND nudge_sent_at < NOW() - ($2 || ' minutes')::interval`,
+    [ACTIVE_FLOW_STATES, graceMinutes],
+  );
+  return result.rows.map(mapRow);
+}
+
+export async function resetConversationToInitial(id: number): Promise<void> {
+  await pool.query(
+    `UPDATE conversations
+     SET state = $2, reservation_draft = NULL, order_draft = NULL, pending_switch = NULL, nudge_sent_at = NULL, updated_at = NOW()
+     WHERE id = $1`,
+    [id, ConversationState.INITIAL],
+  );
 }

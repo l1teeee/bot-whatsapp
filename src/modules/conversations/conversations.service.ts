@@ -20,6 +20,7 @@ function buildFallbackConversation(tenantId: number, phoneNumber: string): Conve
     reservation_draft: null,
     order_draft: null,
     pending_switch: null,
+    nudge_sent_at: null,
     created_at: new Date(),
     updated_at: new Date(),
   };

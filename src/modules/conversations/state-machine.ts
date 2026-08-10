@@ -28,6 +28,13 @@ const INJECTION_BLACKLIST_REGEX =
 const HUMAN_HANDOFF_REGEX =
   /hablar con (alguien|una persona|un humano)|atencion humana|necesito (ayuda de|que me ayude) (alguien|una persona)|pasame con (alguien|una persona|un humano)|quiero que me atienda (alguien|una persona)/i;
 
+// Saludo fijo, no generado por IA: mismo motivo que el resto del primer
+// contacto, cero costo y cero superficie de manipulacion. El nombre viene
+// siempre de tenants.name (context.restaurantName), nunca hardcodeado.
+const WELCOME_GREETING = (restaurantName: string): string => `Hola! Bienvenido a ${restaurantName}! Que gusto tenerte por aqui.`;
+
+const THREE_OPTIONS_LIST = 'Puedo ayudarte con:\n1) Hacer un pedido\n2) Reservar una mesa\n3) Responder preguntas sobre el restaurante';
+
 function buildOrderSummary(items: ParsedItem[]): string {
   const lines = items.map((entry) => `- ${entry.quantity}x ${entry.menuItem.name}`);
   const total = items.reduce((sum, entry) => sum + entry.quantity * entry.menuItem.price, 0);
@@ -500,7 +507,7 @@ export async function processMessage(
       if (routed?.intent === 'faq' || routed?.intent === 'smalltalk') {
         return {
           newState: ConversationState.INITIAL,
-          responseMessage: routed.reply_text ?? `Hola, bienvenido a ${context.restaurantName}.`,
+          responseMessage: routed.reply_text ?? `${WELCOME_GREETING(context.restaurantName)}\n\n${THREE_OPTIONS_LIST}`,
           sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
           pendingOrder: null,
           reservationDraft: null,
@@ -519,8 +526,7 @@ export async function processMessage(
       if (routed?.intent === 'unclear') {
         return {
           newState: ConversationState.INITIAL,
-          responseMessage:
-            'Puedo ayudarte a:\n1) Hacer un pedido\n2) Reservar una mesa\n3) Responder preguntas sobre el restaurante\n\nContame que necesitas.',
+          responseMessage: `${WELCOME_GREETING(context.restaurantName)}\n\n${THREE_OPTIONS_LIST}\n\nContame que necesitas.`,
           sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
           pendingOrder: null,
           reservationDraft: null,
@@ -536,7 +542,7 @@ export async function processMessage(
       const menuLinkLine = context.menuLink ? `\n\nPuedes ver el menu completo aqui: ${context.menuLink}` : '';
       return {
         newState: ConversationState.TAKING_ORDER,
-        responseMessage: `Hola, bienvenido a ${context.restaurantName}. En que puedo ayudarte? Te comparto el menu para que veas las opciones disponibles.${menuLinkLine}\n\nContame que te gustaria pedir (ej: "2 hamburguesas, 1 coca cola").`,
+        responseMessage: `${WELCOME_GREETING(context.restaurantName)}${menuLinkLine}\n\n${THREE_OPTIONS_LIST}\n\nContame que te gustaria pedir (ej: "2 hamburguesas, 1 coca cola").`,
         sideEffects: [
           { type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number },
           { type: 'SEND_MENU', phoneNumber: context.conversation.phone_number, items: context.menuItems },
@@ -764,7 +770,7 @@ export async function processMessage(
     default: {
       return {
         newState: ConversationState.INITIAL,
-        responseMessage: `Hola, bienvenido a ${context.restaurantName}.`,
+        responseMessage: `${WELCOME_GREETING(context.restaurantName)}\n\n${THREE_OPTIONS_LIST}`,
         sideEffects: [],
         pendingOrder: null,
         reservationDraft: null,
