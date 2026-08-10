@@ -72,7 +72,8 @@ export type SideEffect =
   | { type: 'SEND_TEXT'; phoneNumber: string; message: string }
   | { type: 'SEND_MENU'; phoneNumber: string; items: MenuItem[] }
   | { type: 'CREATE_ORDER'; phoneNumber: string; items: OrderDraftItem[]; notes?: string }
-  | { type: 'CREATE_RESERVATION'; phoneNumber: string; draft: ReservationDraft };
+  | { type: 'CREATE_RESERVATION'; phoneNumber: string; draft: ReservationDraft }
+  | { type: 'NOTIFY_STAFF'; customerPhone: string; message: string };
 
 export interface StateMachineResult {
   newState: ConversationState;

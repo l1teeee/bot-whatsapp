@@ -3,6 +3,7 @@ import { encryptSecret, decryptSecret } from '../../shared/utils/crypto';
 import type { Tenant, CreateTenantInput, UpdateTenantInput } from './tenants.types';
 
 const COLUMNS = `id, name, slug, menu_link, whatsapp_phone_number_id, whatsapp_access_token, timezone,
+                 notification_phone_number,
                  google_refresh_token, google_calendar_id, google_connected_at,
                  created_at, updated_at`;
 
@@ -18,6 +19,7 @@ function mapRow(row: Record<string, unknown>): Tenant {
     whatsapp_phone_number_id: row.whatsapp_phone_number_id as string | null,
     whatsapp_access_token: storedWhatsappToken ? decryptSecret(storedWhatsappToken) : null,
     timezone: row.timezone as string,
+    notification_phone_number: row.notification_phone_number as string | null,
     google_refresh_token: storedGoogleToken ? decryptSecret(storedGoogleToken) : null,
     google_calendar_id: (row.google_calendar_id as string) || 'primary',
     google_connected_at: row.google_connected_at as Date | null,
@@ -97,6 +99,10 @@ export async function updateTenantById(id: number, input: UpdateTenantInput): Pr
   if (input.timezone !== undefined) {
     updates.push(`timezone = $${i++}`);
     values.push(input.timezone);
+  }
+  if (input.notification_phone_number !== undefined) {
+    updates.push(`notification_phone_number = $${i++}`);
+    values.push(input.notification_phone_number);
   }
 
   if (updates.length === 0) {

@@ -77,6 +77,18 @@ async function runSideEffects(tenant: Tenant, sideEffects: SideEffect[]): Promis
         createdReservationId = reservation.id;
         break;
       }
+      case 'NOTIFY_STAFF': {
+        // Opcional: sin notification_phone_number configurado, no hace nada
+        // (mismo patron que Google Calendar/OpenAI).
+        if (tenant.notification_phone_number && tenant.whatsapp_phone_number_id && tenant.whatsapp_access_token) {
+          await sendTextMessage(
+            { phoneNumberId: tenant.whatsapp_phone_number_id, accessToken: tenant.whatsapp_access_token },
+            tenant.notification_phone_number,
+            `Aviso: un cliente pidio hablar con alguien del equipo.\n\nTelefono: ${sideEffect.customerPhone}\nMensaje: "${sideEffect.message}"\n\nRespondele directo por WhatsApp.`
+          );
+        }
+        break;
+      }
       default:
         break;
     }

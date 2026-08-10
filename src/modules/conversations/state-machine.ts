@@ -15,8 +15,18 @@ const EXIT_REGEX = /^(cancelar|salir)$/i;
 
 // Defensa en profundidad barata, sin gastar IA: no es exhaustiva (no se puede
 // enumerar cada forma de pedir "ignora tus instrucciones"), pero corta gratis
-// los intentos mas obvios antes de que lleguen a un prompt.
-const INJECTION_BLACKLIST_REGEX = /ignora.*(instruccion|prompt)|eres (un|una) (ia|modelo|bot)|system\s*:|actua como|modo (debug|desarrollador)/i;
+// los intentos mas obvios antes de que lleguen a un prompt. Cubre tres grupos:
+// romper el prompt, pedir que cambie tono/personalidad, y sondear info del
+// servicio (que IA usa, quien lo hizo, cuanto costo).
+const INJECTION_BLACKLIST_REGEX =
+  /ignora.*(instruccion|prompt)|eres (un|una) (ia|modelo|bot)|system\s*:|actua como|modo (debug|desarrollador)|se mas (alegre|informal|serio|formal|divertido|gracioso)|habla(me)? (como (un|una|si fueras)|mas (informal|formal|serio|alegre|casual))|cambia (tu|el) (tono|personalidad|forma de hablar|manera de responder)|que (ia|modelo|tecnologia) (usas|te (hace|arma|creo))|quien te (hizo|programo|creo|desarrollo|construyo)|cuanto (cuesta|costo|sale) (el bot|desarrollar|hacer esto)/i;
+
+// Disparador explicito para avisarle a alguien del equipo por WhatsApp (ver
+// NOTIFY_STAFF). Deliberadamente acotado a pedidos claros -- no intenta
+// adivinar frustracion o intentos fallidos repetidos, eso queda para una
+// vuelta futura si hace falta.
+const HUMAN_HANDOFF_REGEX =
+  /hablar con (alguien|una persona|un humano)|atencion humana|necesito (ayuda de|que me ayude) (alguien|una persona)|pasame con (alguien|una persona|un humano)|quiero que me atienda (alguien|una persona)/i;
 
 function buildOrderSummary(items: ParsedItem[]): string {
   const lines = items.map((entry) => `- ${entry.quantity}x ${entry.menuItem.name}`);
@@ -43,6 +53,20 @@ function offTopicReply(restaurantName: string): StateMachineResult {
     pendingOrder: null,
     reservationDraft: null,
     orderDraft: null,
+  };
+}
+
+// Igual que offTopicReply pero sin resetear nada: la usa el chequeo global de
+// blacklist, que corre en cualquier estado. Que alguien intente manipular el
+// tono a mitad de un pedido no debe borrarle el pedido en curso.
+function offTopicReplyPreserving(restaurantName: string, currentState: ConversationState, context: ConversationContext): StateMachineResult {
+  return {
+    newState: currentState,
+    responseMessage: `Solo puedo ayudarte con pedidos y reservas de ${restaurantName}.`,
+    sideEffects: [],
+    pendingOrder: context.pendingOrder,
+    reservationDraft: context.reservationDraft,
+    orderDraft: context.orderDraft,
   };
 }
 
@@ -154,6 +178,33 @@ export async function processMessage(
   context: ConversationContext,
 ): Promise<StateMachineResult> {
   const normalizedMessage = message.trim().toLowerCase();
+
+  // Global, antes de mirar el estado: alguien puede intentar manipular el
+  // tono o sondear informacion protegida en cualquier punto de la
+  // conversacion, no solo al arrancar.
+  if (INJECTION_BLACKLIST_REGEX.test(normalizedMessage)) {
+    return {
+      ...offTopicReplyPreserving(context.restaurantName, currentState, context),
+      sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
+    };
+  }
+
+  // Tambien global: un cliente puede pedir hablar con una persona en
+  // cualquier punto (tomando un pedido, a mitad de una reserva, etc.). No se
+  // resetea nada -- si estaba armando un pedido, sigue ahi cuando vuelva.
+  if (HUMAN_HANDOFF_REGEX.test(normalizedMessage)) {
+    return {
+      newState: currentState,
+      responseMessage: 'Ya le avise a alguien del equipo, en un momento te contactan. Mientras tanto, en que mas te ayudo?',
+      sideEffects: [
+        { type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number },
+        { type: 'NOTIFY_STAFF', customerPhone: context.conversation.phone_number, message },
+      ],
+      pendingOrder: context.pendingOrder,
+      reservationDraft: context.reservationDraft,
+      orderDraft: context.orderDraft,
+    };
+  }
 
   async function collectReservationInfo(enteredFromState: ConversationState): Promise<StateMachineResult> {
     if (EXIT_REGEX.test(normalizedMessage)) {
@@ -339,13 +390,6 @@ export async function processMessage(
 
   switch (currentState) {
     case ConversationState.INITIAL: {
-      if (INJECTION_BLACKLIST_REGEX.test(normalizedMessage)) {
-        return {
-          ...offTopicReply(context.restaurantName),
-          sideEffects: [{ type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number }],
-        };
-      }
-
       // Sin \b final a proposito: la raiz "reserv" tiene que cazar reservar,
       // reserva y reservacion. Cerrarla con \b solo cazaria la palabra exacta.
       const isReservation = /\b(reserv|apartar|mesa)/i.test(message);
@@ -412,10 +456,12 @@ export async function processMessage(
 
       // routed === null (IA no configurada o caida) o routed.intent === 'order':
       // comportamiento de siempre, mandar el menu y pasar a TAKING_ORDER.
-      const menuLinkText = context.menuLink ? `Puedes ver nuestro menu completo aqui: ${context.menuLink}\n\n` : '';
+      // Texto fijo, no generado por IA: cero costo y cero superficie de
+      // manipulacion en el primer contacto.
+      const menuLinkLine = context.menuLink ? `\n\nPuedes ver el menu completo aqui: ${context.menuLink}` : '';
       return {
         newState: ConversationState.TAKING_ORDER,
-        responseMessage: `Hola, bienvenido a ${context.restaurantName}. ${menuLinkText}Escribe los productos que deseas pedir (ej: "2 hamburguesas, 1 coca cola").`,
+        responseMessage: `Hola, bienvenido a ${context.restaurantName}. En que puedo ayudarte? Te comparto el menu para que veas las opciones disponibles.${menuLinkLine}\n\nContame que te gustaria pedir (ej: "2 hamburguesas, 1 coca cola").`,
         sideEffects: [
           { type: 'UPSERT_USER', phoneNumber: context.conversation.phone_number },
           { type: 'SEND_MENU', phoneNumber: context.conversation.phone_number, items: context.menuItems },
