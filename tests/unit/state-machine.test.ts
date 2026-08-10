@@ -202,6 +202,8 @@ describe('processMessage', () => {
       const result = await processMessage(ConversationState.CONFIRMING, 'si', context);
 
       expect(result.responseMessage).toContain(ORDER_ID_PLACEHOLDER);
+      expect(result.responseMessage).toMatch(/mientras siga pendiente/i);
+      expect(result.responseMessage).toMatch(/pod[eé]s agregar.*dejar una nota/i);
     });
 
     it('accepts "sí" with accent on confirmation', async () => {

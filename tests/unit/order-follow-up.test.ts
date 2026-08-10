@@ -126,6 +126,19 @@ describe('seguimiento y cambios despues de crear un pedido', () => {
     }
   });
 
+  it('explica que un pedido confirmado pendiente todavía admite modificaciones', async () => {
+    const result = await processMessage(
+      ConversationState.ORDER_PLACED,
+      'quiero hacer un cambio a mi pedido',
+      contextWith(pendingOrder()),
+    );
+
+    expect(result.newState).toBe(ConversationState.ORDER_PLACED);
+    expect(result.sideEffects.some((effect) => effect.type === 'UPDATE_ORDER')).toBe(false);
+    expect(result.responseMessage).toMatch(/sigue pendiente/i);
+    expect(result.responseMessage).toMatch(/realizar modificaciones/i);
+  });
+
   it.each(['agrega 2 pupusas', 'coloque 2 pupusas'])('corrige una cantidad menor devuelta por IA usando el numero explicito del mensaje: %s', async (message) => {
     mockedOrderExtraction.mockResolvedValueOnce({
       add_or_update_items: [{ menu_item_id: 4, name_hint: 'pupusas', quantity: 1 }],
@@ -203,6 +216,17 @@ describe('seguimiento y cambios despues de crear un pedido', () => {
     expect(result.newState).toBe(ConversationState.ORDER_PLACED);
     expect(result.sideEffects.some((effect) => effect.type === 'UPDATE_ORDER')).toBe(false);
     expect(result.responseMessage).toMatch(/preparaci[oó]n|preparacion/i);
+  });
+
+  it.each(['processing', 'completed', 'cancelled'] as const)('bloquea un cambio generico en estado %s', async (status) => {
+    const result = await processMessage(
+      ConversationState.ORDER_PLACED,
+      'quiero hacer un cambio a mi pedido',
+      contextWith(pendingOrder(status)),
+    );
+
+    expect(result.sideEffects.some((effect) => effect.type === 'UPDATE_ORDER')).toBe(false);
+    expect(result.responseMessage).toMatch(/no puedo (cambiar|modificar)/i);
   });
 
   it('responde el estado del pedido pendiente', async () => {

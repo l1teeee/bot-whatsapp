@@ -38,6 +38,7 @@ const FAQ_REQUEST_REGEX = /\b(horario|hora|abren|cierran|direccion|ubicacion|don
 const THANKS_REGEX = /\b(gracias|muchas gracias|te agradezco|agradecido|genial|perfecto)\b/i;
 const ORDER_STATUS_REQUEST_REGEX = /\b(como va|como sigue|en que va|estado de|status de|donde va|cuando llega|ya esta listo|esta listo)\b/i;
 const ORDER_UPDATE_VERB_REGEX = /\b(agrega(?:r|le|me)?|anade(?:r|le|me)?|anadir(?:le|me)?|suma(?:r|le|me)?|pon(?:er|me|le)?|deja(?:r|le|me)?|quita(?:r|rle|me)?|elimina(?:r|rle)?|borra(?:r|rle)?|cambia(?:r|le)?|modifica(?:r|rme)?|corrige|ajusta|edita|actualiza|reemplaza)\b/i;
+const GENERIC_ORDER_UPDATE_REGEX = /\b(?:quiero|necesito|puedo)\s+(?:hacer|hacerle|realizar|realizarle)\s+(?:un\s+)?(?:cambio|cambios|modificaci[oó]n|modificaciones)\b|\b(?:hacer|hacerle|realizar|realizarle)\s+(?:un\s+)?(?:cambio|cambios|modificaci[oó]n|modificaciones)\b[\s\S]{0,50}\b(?:pedido|orden)\b|\b(?:modificar|editar|cambiar)\b[\s\S]{0,20}\b(?:mi|el|la)\s+(?:pedido|orden)\b/i;
 const ORDER_NOTE_REGEX = /\b(nota|comentario|aclaracion|sin|extra|para llevar|de morro)\b|^\s*(?:quiero\s+)?que\s+(?:la|el|las|los)\b/i;
 const NEW_ORDER_REGEX = /\b(otro|otra|nuevo|nueva)\s+(pedido|orden)|\b(hacer|crear|iniciar)\s+(?:un\s+)?(?:nuevo\s+)?pedido\b/i;
 
@@ -174,7 +175,7 @@ export function orderStatusMessage(order: Order): string {
 
 export function orderModificationBlockedMessage(order: Order): string {
   if (order.status === 'processing') {
-    return `Te entiendo 😊 El pedido #${order.id} ya está en preparación, por eso ya no puedo agregar, quitar ni cambiar productos o notas. Cuando terminemos, con gusto armamos otro pedido.`;
+    return `Te entiendo 😊 El pedido #${order.id} ya está en preparación, por eso ya no puedo modificarlo: no puedo agregar, quitar ni cambiar productos o notas. Cuando terminemos, con gusto armamos otro pedido.`;
   }
 
   if (order.status === 'completed') {
@@ -553,7 +554,7 @@ function stripOrderUpdatePrefix(message: string): string {
 function isOrderModificationRequest(message: string, menuItems: MenuItem[]): boolean {
   const normalized = normalizeForMatching(message);
   if (NEW_ORDER_REGEX.test(normalized)) return false;
-  if (ORDER_UPDATE_VERB_REGEX.test(normalized) || ORDER_NOTE_REGEX.test(normalized)) return true;
+  if (ORDER_UPDATE_VERB_REGEX.test(normalized) || GENERIC_ORDER_UPDATE_REGEX.test(normalized) || ORDER_NOTE_REGEX.test(normalized)) return true;
 
   // En el seguimiento de un pedido, una frase corta como "una horchata" o
   // "2 cocas" se entiende naturalmente como un agregado. La excepcion de
@@ -862,7 +863,7 @@ export async function processMessage(
         return preserveConversation(
           ConversationState.ORDER_PLACED,
           context,
-          `Claro, tu pedido #${order.id} sigue pendiente 😊 Decime qué producto o cantidad querés agregar, quitar o cambiar, o escribime la nota que querés dejar.`,
+          `Claro 😊 Tu pedido #${order.id} sigue pendiente y todavía puedo realizar modificaciones. Decime qué producto o cantidad querés agregar, quitar o cambiar, o escribime la nota que querés dejar.`,
         );
       }
       return buildExistingOrderUpdateStep(order, fallback.draft, context);
@@ -894,7 +895,7 @@ export async function processMessage(
       return preserveConversation(
         ConversationState.ORDER_PLACED,
         context,
-        extraction.off_flow_reply
+        (GENERIC_ORDER_UPDATE_REGEX.test(normalizedMessage) ? null : extraction.off_flow_reply)
           ?? `Tu pedido #${order.id} sigue pendiente 😊 Decime qué querés agregar, quitar, cambiar o dejar como nota.`,
       );
     }
@@ -1405,7 +1406,7 @@ export async function processMessage(
 
         return {
           newState: ConversationState.ORDER_PLACED,
-          responseMessage: `¡Listo, pedido confirmado! 🎉\nNúmero de orden: ${ORDER_ID_PLACEHOLDER}\nTe avisamos por acá cuando esté listo. ¡Gracias por elegirnos!`,
+          responseMessage: `¡Listo, pedido confirmado! 🎉\nNúmero de orden: ${ORDER_ID_PLACEHOLDER}\nTe avisamos por acá cuando esté listo. Mientras siga pendiente, todavía podés agregar, quitar, cambiar cantidades o dejar una nota 😊 Cuando pase a preparación, ya no podré modificarlo. ¡Gracias por elegirnos!`,
           sideEffects: [
             {
               type: 'CREATE_ORDER',
